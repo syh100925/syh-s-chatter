@@ -63,9 +63,31 @@ def attachment_filename(message):
     return None
 
 
+def _is_attachment_referenced(filename, exclude_doc=None):
+    """检查是否仍有其他未撤回消息引用同一磁盘附件（支持转发文件后安全撤回原消息）。"""
+    if state.database is None or not filename:
+        return False
+    targets = ['::file::' + filename, '::img::' + filename, '::wav::' + filename]
+    query = {
+        'recalled': {'$ne': True},
+        '$or': [
+            {'content': {'$in': targets}},
+            {'chat': {'$in': targets}},
+        ],
+    }
+    if exclude_doc is not None:
+        if exclude_doc.get('_id') is not None:
+            query['_id'] = {'$ne': exclude_doc['_id']}
+        elif exclude_doc.get('id'):
+            query['id'] = {'$ne': exclude_doc['id']}
+    return state.database.count_documents(query) > 0
+
+
 def delete_attachment(message):
     filename = attachment_filename(message)
     if not filename:
+        return
+    if _is_attachment_referenced(filename, exclude_doc=message):
         return
     path = os.path.abspath(os.path.join(upload_dir(), os.path.basename(filename)))
     if os.path.dirname(path) != os.path.abspath(upload_dir()):

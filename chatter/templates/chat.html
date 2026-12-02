@@ -75,41 +75,84 @@
 
     <div class="message-menu" id="messageMenu" role="menu">
         <button type="button" data-action="reply"><svg class="icon" aria-hidden="true"><use href="#i-corner-up-left"/></svg> 回复</button>
+        <button type="button" data-action="forward"><svg class="icon" aria-hidden="true"><use href="#i-corner-up-right"/></svg> 转发</button>
         <button type="button" data-action="copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg> 复制</button>
         <button type="button" data-action="copy-link" style="display:none"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg> 复制链接</button>
         <button type="button" data-action="recall"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg> 撤回</button>
         <button type="button" data-action="md-toggle" id="mdToggleBtn" style="display:none"></button>
     </div>
     <div class="avatar-menu" id="avatarMenu" role="menu">
+        <button type="button" data-action="dm" id="avatarDmBtn"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg> 发私信</button>
         <button type="button" data-action="mention" id="avatarMentionBtn"><svg class="icon" aria-hidden="true"><use href="#i-at-sign"/></svg> 提及</button>
         <button type="button" data-action="mute" id="avatarMuteBtn"><svg class="icon" aria-hidden="true"><use href="#i-volume-x"/></svg> 禁言</button>
         <button type="button" data-action="unmute" id="avatarUnmuteBtn"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg> 解除禁言</button>
     </div>
 
-    <!-- 窄屏唤出右栏抽屉的按钮（宽屏由 media query 隐藏） -->
+    <!-- 窄屏唤出左/右栏抽屉的按钮（宽屏由 media query 隐藏） -->
+    <button class="room-rail-toggle" id="roomRailToggle" aria-label="打开会话列表" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
     <button class="rail-toggle" id="railToggle" aria-label="打开侧栏" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></button>
 
-    <!-- 应用外壳：左对话 + 右 app-rail 的两栏 grid。
-         工具/主题/管理入口与快捷指令原先都是 body 下的 position:fixed 悬浮层
-         （z-index 500~9999），彼此靠 right/bottom 硬编码坐标错开、永远压着内容，
-         终端面板还会直接盖住消息。现由同一个 grid 统一管理。 -->
+    <!-- 应用外壳：左会话栏（公屏/群组/私信）+ 中间对话 + 右 app-rail 的三栏 grid -->
     <div class="app-shell">
 
-    <!-- ========== 主聊天区域 ========== -->
-    <!-- 原先这里还有一行 P.boot-line（"… boot complete"），和标题行重复报了两次
-         站点名，且它比标题更小、视觉上更弱。已并入 .chat-header，不再单列。 -->
+    <!-- 左栏：公屏、群组与私信浏览 -->
+    <aside class="room-rail" id="roomRail" aria-label="会话列表">
+        <div class="room-rail-brand">
+            <span class="room-rail-site">{{ site_title }}</span>
+        </div>
+        <div class="room-section">
+            <div class="room-section-head">
+                <span class="room-section-title">频道</span>
+            </div>
+            <div class="room-list" id="publicRoomSlot"></div>
+        </div>
+        <div class="room-section room-section-grow">
+            <div class="room-section-head">
+                <span class="room-section-title">群组</span>
+                <button type="button" class="room-add-btn" id="createGroupBtn" title="创建新群组" aria-label="创建新群组">
+                    <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+                </button>
+            </div>
+            <div class="room-list" id="groupRoomList"></div>
+        </div>
+        <div class="room-section room-section-grow">
+            <div class="room-section-head">
+                <span class="room-section-title">私信</span>
+                <button type="button" class="room-add-btn" id="startDmBtn" title="发起私信" aria-label="发起私信">
+                    <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+                </button>
+            </div>
+            <div class="room-list" id="dmRoomList"></div>
+        </div>
+    </aside>
 
+    <!-- ========== 主聊天区域 ========== -->
     <div id="chat" class="page-enter">
         <div class="chat-header">
-            <p class="chat-title">{{ site_title }}</p>
-            <!-- 用户信息折进标题行：在线状态变化极少，原来单独占一整行不值当 -->
-            <div class="user-info">
-                <div class="online-status"><span class="online-dot"></span><span class="online-label">在线</span><div class="user-tags" id="userTags"></div></div>
+            <div class="chat-header-left">
+                <p class="chat-title" id="activeRoomTitle">公屏</p>
+                <span class="room-subtitle" id="activeRoomSubtitle">{{ site_title }}</span>
+            </div>
+            <div class="chat-header-right">
+                <div class="header-actions">
+                    <button type="button" class="header-action-btn" id="roomFilesBtn" title="浏览当前会话所有文件">
+                        <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+                        <span id="roomFilesBtnLabel">文件</span>
+                    </button>
+                    <button type="button" class="header-action-btn" id="groupManageBtn" title="群组管理" style="display:none;">
+                        <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
+                        <span>群管理</span>
+                    </button>
+                </div>
+                <!-- 用户信息折进标题行：在线状态变化极少，原来单独占一整行不值当 -->
+                <div class="user-info">
+                    <div class="online-status"><span class="online-dot"></span><span class="online-label">在线</span><div class="user-tags" id="userTags"></div></div>
+                </div>
             </div>
         </div>
         <div class="chat-divider"></div>
         <div style="padding-left:8px;padding-right:8px;">
-            <p class="system-message">[聊天室]: <span>IP checked ......</span></p>
+            <p class="system-message" id="roomStatusLine">[公屏]: <span>IP checked ......</span></p>
         </div>
 
         <!-- 消息列表 -->
@@ -123,8 +166,6 @@
             <span class="share-count" id="selectedCount">已选: 0 条</span>
             <button class="share-btn" id="cancelSelectBtn" style="display:none;"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> 取消选择</button>
         </div>
-
-        <!-- 用户信息已折进 .chat-header -->
 
         <!-- 输入区域 -->
         <div id="chat-combined">
@@ -221,7 +262,8 @@
             permissions: {{ permissions|tojson }},
             mute_until: {{ mute_until|tojson }},
             base_path: {{ base_path|tojson }},
-            poll_interval: {{ poll_interval|tojson }}
+            poll_interval: {{ poll_interval|tojson }},
+            site_title: {{ site_title|tojson }}
         };
     </script>
 

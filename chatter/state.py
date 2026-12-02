@@ -34,6 +34,7 @@ db = None
 database = None
 mutes = None
 traffic = None
+groups = None
 
 # ---- 当前 Flask 应用 ----
 app = None

@@ -1,9 +1,9 @@
-"""消息读写、系统消息与禁言。"""
+"""消息读写、系统消息、禁言、会话文件浏览与消息转发。"""
 import time
 import uuid
 from datetime import datetime
 
-from . import auth, permissions, plugin_manager, state, users
+from . import attachments, auth, groups, permissions, plugin_manager, state, users
 
 MUTE_MIN_SECONDS = 1
 MUTE_MAX_SECONDS = 86400
@@ -99,8 +99,9 @@ def serialize_message(doc, index=0):
         created_at = float(created_at or 0)
     except (TypeError, ValueError):
         created_at = 0
-    return {
+    result = {
         'id': legacy_message_id(doc, index),
+        'room_id': groups.normalize_room_id(doc.get('room_id')),
         'user': user,
         'color': doc.get('color') or users.get_user_color(user),
         'time': message_time,
@@ -112,16 +113,32 @@ def serialize_message(doc, index=0):
         'file_hash': str(doc['file_hash']) if doc.get('file_hash') else None,
         'file_size': doc.get('file_size'),
     }
+    if doc.get('forwarded_from'):
+        result['forwarded_from'] = doc['forwarded_from']
+    return result
 
 
 # ---------------- 消息查询 ----------------
 
-def iter_message_docs():
-    return state.database.find().sort('_id', 1)
+def _room_user_query(room_id=None):
+    return {'$and': [
+        {'user': {'$exists': True, '$ne': ''}},
+        groups.room_message_query(room_id),
+    ]}
 
 
-def message_count():
-    return state.database.count_documents({'user': {'$exists': True, '$ne': ''}})
+def _with_filter(base_query, extra_filter):
+    return {'$and': [base_query, extra_filter]}
+
+
+def iter_message_docs(room_id=None):
+    if room_id is None:
+        return state.database.find(groups.room_message_query(groups.PUBLIC_ROOM_ID)).sort('_id', 1)
+    return state.database.find(groups.room_message_query(room_id)).sort('_id', 1)
+
+
+def message_count(room_id=None):
+    return state.database.count_documents(_room_user_query(room_id))
 
 
 def _to_float(value):
@@ -131,8 +148,8 @@ def _to_float(value):
         return 0
 
 
-def _anchor_cursor(message_id):
-    """将公开消息 id 解析为分页游标 (created_at, _id)；找不到返回 None。
+def _anchor_cursor(message_id, room_id=None):
+    """将公开消息 id 解析为分页游标 (created_at, _id)；找不到或不属于该会话返回 None。
 
     created_at 可能为 None：表示该消息的 created_at 缺失/为空，排序时位于 null 组
     （所有数值之前），由 _position 单独处理。
@@ -148,6 +165,8 @@ def _anchor_cursor(message_id):
             document = None
     if not document or document.get('_id') is None:
         return None
+    if groups.normalize_room_id(document.get('room_id')) != groups.normalize_room_id(room_id):
+        return None
     created_at = document.get('created_at', document.get('timestamp'))
     if created_at is None:
         return None, document['_id']
@@ -156,7 +175,7 @@ def _anchor_cursor(message_id):
 
 def _tie_docs(created_at, user_query):
     """与 created_at 相同的全部文档（用于补齐同刻消息，_id 比较在 Python 侧完成）。"""
-    docs = list(state.database.find(dict(user_query, created_at=created_at)))
+    docs = list(state.database.find(_with_filter(user_query, {'created_at': created_at})))
     return [doc for doc in docs if doc.get('_id') is not None]
 
 
@@ -169,18 +188,18 @@ def _position(user_query, created_at, anchor_id):
     """
     if created_at is None:
         # 锚点本身属于 null 组：位置 = 同组中 _id 更小的文档数
-        return sum(1 for doc in state.database.find(dict(user_query, created_at=None))
+        return sum(1 for doc in state.database.find(_with_filter(user_query, {'created_at': None}))
                    if doc.get('_id') is not None and doc['_id'] < anchor_id)
-    null_before = state.database.count_documents(dict(user_query, created_at=None))
+    null_before = state.database.count_documents(_with_filter(user_query, {'created_at': None}))
     before_ts = state.database.count_documents(
-        dict(user_query, created_at={'$lt': created_at}))
+        _with_filter(user_query, {'created_at': {'$lt': created_at}}))
     ties_before = sum(1 for doc in _tie_docs(created_at, user_query)
                       if doc['_id'] < anchor_id)
     return null_before + before_ts + ties_before
 
 
-def get_message_page(limit=None, before_id=None, after_id=None):
-    """按游标分页返回升序消息列表。
+def get_message_page(limit=None, before_id=None, after_id=None, room_id=None):
+    """按游标分页返回指定会话的升序消息列表。
 
     - 无任何游标（默认）：返回最近 limit 条；
     - after_id：返回该消息之后（更新）的 limit 条，用于增量轮询；
@@ -196,10 +215,11 @@ def get_message_page(limit=None, before_id=None, after_id=None):
             limit = DEFAULT_PAGE_LIMIT
     limit = max(1, min(limit, MAX_PAGE_LIMIT))
 
-    user_query = {'user': {'$exists': True, '$ne': ''}}
+    rid = groups.normalize_room_id(room_id)
+    user_query = _room_user_query(rid)
     total = state.database.count_documents(user_query)
-    anchor = (_anchor_cursor(after_id) if after_id
-              else _anchor_cursor(before_id) if before_id else None)
+    anchor = (_anchor_cursor(after_id, rid) if after_id
+              else _anchor_cursor(before_id, rid) if before_id else None)
     if anchor is None:
         skip = max(0, total - limit)
         take = min(limit, total)
@@ -230,10 +250,10 @@ def get_message_page(limit=None, before_id=None, after_id=None):
     return messages, has_more
 
 
-def get_messages():
-    """返回全部消息（兼容旧调用方；新代码请使用 get_message_page）。"""
+def get_messages(room_id=None):
+    """返回指定会话（默认公屏）全部消息（兼容旧调用方；新代码请使用 get_message_page）。"""
     messages = []
-    for index, doc in enumerate(iter_message_docs()):
+    for index, doc in enumerate(iter_message_docs(room_id)):
         if not doc.get('user'):
             continue
         messages.append(serialize_message(doc, index))
@@ -256,18 +276,66 @@ def find_message(message_id):
     doc = state.database.find_one({'id': message_id})
     if doc:
         return doc
-    for index, candidate in enumerate(iter_message_docs()):
+    if message_id.startswith('legacy-'):
+        try:
+            from bson import ObjectId
+            doc = state.database.find_one({'_id': ObjectId(message_id[len('legacy-'):])})
+            if doc:
+                return doc
+        except Exception:
+            pass
+    for index, candidate in enumerate(state.database.find().sort('_id', 1)):
         if legacy_message_id(candidate, index) == message_id:
             return candidate
     return None
 
 
+def get_room_files(room_id, file_type=None, search=None):
+    """返回指定会话内发送的所有未撤回文件/图片/音频消息（按时间倒序）。"""
+    rid = groups.normalize_room_id(room_id)
+    query = _with_filter(_room_user_query(rid), {'recalled': {'$ne': True}})
+    docs = state.database.find(query).sort([('created_at', -1), ('_id', -1)])
+    wanted_type = str(file_type or 'all').strip().lower()
+    keyword = str(search or '').strip().lower()
+    items = []
+    for index, doc in enumerate(docs):
+        msg = serialize_message(doc, index)
+        if msg['recalled']:
+            continue
+        if msg['type'] not in ('file', 'image', 'audio'):
+            continue
+        filename = attachments.attachment_filename(doc)
+        if not filename:
+            continue
+        if wanted_type not in ('', 'all') and msg['type'] != wanted_type:
+            continue
+        if keyword and keyword not in filename.lower() and keyword not in msg['user'].lower():
+            continue
+        items.append({
+            'id': msg['id'],
+            'room_id': rid,
+            'filename': filename,
+            'type': msg['type'],
+            'content': msg['content'],
+            'user': msg['user'],
+            'color': msg['color'],
+            'time': msg['time'],
+            'timestamp': msg['timestamp'],
+            'file_hash': msg['file_hash'],
+            'file_size': msg['file_size'],
+            'forwarded_from': msg.get('forwarded_from'),
+        })
+    return items
+
+
 # ---------------- 写入 ----------------
 
-def add_system_message(content):
+def add_system_message(content, room_id=None):
+    rid = groups.normalize_room_id(room_id)
     now = time.time()
     document = {
         'id': uuid.uuid4().hex,
+        'room_id': rid,
         'chat': content,
         'content': content,
         'user': 'system',
@@ -282,16 +350,18 @@ def add_system_message(content):
     return serialize_message(document)
 
 
-def add_chat(username, value, d_time=None, reply_to=None, message_type=None, check_mute=True, extra=None):
+def add_chat(username, value, d_time=None, reply_to=None, message_type=None,
+             check_mute=True, extra=None, room_id=None):
     if check_mute:
         ensure_not_muted(username)
+    rid = groups.normalize_room_id(room_id)
     value = '' if value is None else str(value)
     d_time = d_time or get_current_time()
-    state.logger.info('用户：%s 上传了信息：%s', username, value)
+    state.logger.info('用户：%s 在会话 %s 上传了信息：%s', username, rid, value)
 
     if value.startswith('command: '):
         from . import commands  # 延迟导入，避免循环依赖
-        info = commands.resolve(username, value, d_time)
+        info = commands.resolve(username, value, d_time, room_id=rid)
         if info['status'] == 'executed' and info['message'] is not None:
             result = info['message']
             result['command'] = {'name': info['name'], 'status': 'executed'}
@@ -300,11 +370,14 @@ def add_chat(username, value, d_time=None, reply_to=None, message_type=None, che
     else:
         command_info = None
 
-    if reply_to and not find_message(reply_to):
-        reply_to = None
+    if reply_to:
+        target_doc = find_message(reply_to)
+        if not target_doc or groups.normalize_room_id(target_doc.get('room_id')) != rid:
+            reply_to = None
 
     document = {
         'id': uuid.uuid4().hex,
+        'room_id': rid,
         'chat': value,
         'content': value,
         'user': username,
@@ -326,6 +399,75 @@ def add_chat(username, value, d_time=None, reply_to=None, message_type=None, che
     return message
 
 
+def forward_message(username, message_id, target_room_ids):
+    """将指定消息（尤其是文件/图片/音频）转发到一个或多个目标会话。"""
+    ensure_not_muted(username)
+    source_doc = find_message(message_id)
+    if not source_doc:
+        return None, '原消息不存在', 404
+    source_msg = serialize_message(source_doc)
+    if source_msg['recalled']:
+        return None, '已撤回的消息无法转发', 400
+    if source_msg['type'] == 'system':
+        return None, '系统消息无法转发', 400
+
+    src_room_id = source_msg['room_id']
+    ok, src_room, err = groups.can_access_room(username, src_room_id)
+    if not ok:
+        return None, err or '无权访问原消息所在会话', 403
+
+    if isinstance(target_room_ids, str):
+        target_room_ids = [target_room_ids]
+    targets = []
+    seen = set()
+    for raw in (target_room_ids or []):
+        tid = groups.normalize_room_id(raw)
+        if tid in seen:
+            continue
+        seen.add(tid)
+        t_ok, _, t_err = groups.can_access_room(username, tid)
+        if not t_ok:
+            return None, t_err or '无权转发到目标会话', 403
+        targets.append(tid)
+    if not targets:
+        return None, '请选择至少一个转发目标', 400
+
+    if src_room.get('type') == 'public':
+        src_label = groups.PUBLIC_ROOM_NAME
+    elif src_room.get('type') == 'dm':
+        src_label = '私信'
+    else:
+        src_label = str(src_room.get('name') or '群组')
+
+    forwarded_meta = {
+        'room_id': src_room_id,
+        'room_name': src_label,
+        'user': source_msg['user'],
+    }
+    extra = {'forwarded_from': forwarded_meta}
+    if source_msg.get('file_hash'):
+        extra['file_hash'] = source_msg['file_hash']
+    if source_msg.get('file_size') is not None:
+        extra['file_size'] = source_msg['file_size']
+
+    created = []
+    for tid in targets:
+        sent = add_chat(
+            username,
+            source_msg['content'],
+            get_current_time(),
+            message_type=source_msg['type'],
+            check_mute=False,
+            extra=dict(extra),
+            room_id=tid,
+        )
+        if sent is not None:
+            created.append(sent)
+    if not created:
+        return None, '消息被插件拦截', 400
+    return created, None, 200
+
+
 # ---------------- 撤回 ----------------
 
 def message_for_recall(message_id, username):
@@ -337,9 +479,16 @@ def message_for_recall(message_id, username):
         return None, '系统消息不可撤回'
     if message['recalled']:
         return None, '消息已经撤回'
-    if not permissions.has_permission(username, 'message.recall.any') and message['user'] != username:
+    rid = message['room_id']
+    ok, room, err = groups.can_access_room(username, rid)
+    if not ok:
+        return None, err or '无权操作该会话消息'
+    can_recall_any = permissions.has_permission(username, 'message.recall.any')
+    if room and room.get('type') == 'group' and groups.is_group_admin(room, username):
+        can_recall_any = True
+    if not can_recall_any and message['user'] != username:
         return None, '只能撤回自己的消息'
-    if not permissions.has_permission(username, 'message.recall.any'):
+    if not can_recall_any:
         created_at = message.get('timestamp') or 0
         if not created_at or time.time() - created_at > 120:
             return None, '只能撤回两分钟内的消息'

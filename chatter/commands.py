@@ -6,7 +6,7 @@
 import time
 import uuid
 
-from . import messages, permissions, plugin_manager, state, users
+from . import groups, messages, permissions, plugin_manager, state, users
 
 COMMANDS = {}
 
@@ -19,12 +19,12 @@ def register_command(name, permission='admin', description=''):
     return decorator
 
 
-def dispatch(username, command_str, d_time):
-    info = resolve(username, command_str, d_time)
+def dispatch(username, command_str, d_time, room_id=None):
+    info = resolve(username, command_str, d_time, room_id=room_id)
     return info['message'] if info['status'] == 'executed' else None
 
 
-def resolve(username, command_str, d_time):
+def resolve(username, command_str, d_time, room_id=None):
     """解析命令执行状态，供前端终端反馈展示。
 
     返回 {'name': 命令名, 'status': 'executed'|'permission_denied'|'unknown',
@@ -39,14 +39,20 @@ def resolve(username, command_str, d_time):
         return {'name': command, 'status': 'unknown', 'message': None}
     if not permissions.can_execute_command(username, entry['permission']):
         return {'name': command, 'status': 'permission_denied', 'message': None}
-    return {'name': command, 'status': 'executed',
-            'message': entry['fn'](username, parts, d_time, command_str)}
+    fn = entry['fn']
+    try:
+        result = fn(username, parts, d_time, command_str, room_id=room_id)
+    except TypeError:
+        result = fn(username, parts, d_time, command_str)
+    return {'name': command, 'status': 'executed', 'message': result}
 
 
-def post_raw_message(username, command_str, d_time):
+def post_raw_message(username, command_str, d_time, room_id=None):
     """将无法识别/无权限的命令作为普通消息发送。"""
+    rid = groups.normalize_room_id(room_id)
     document = {
         'id': uuid.uuid4().hex,
+        'room_id': rid,
         'chat': command_str,
         'content': command_str,
         'user': username,
@@ -63,28 +69,29 @@ def post_raw_message(username, command_str, d_time):
     return messages.serialize_message(document)
 
 
-@register_command('clear', permission='chat.clear', description='清空所有聊天记录')
-def cmd_clear(username, parts, d_time, command_str):
-    state.database.delete_many({})
-    return messages.add_system_message('管理员清除了聊天记录')
+@register_command('clear', permission='chat.clear', description='清空当前会话聊天记录')
+def cmd_clear(username, parts, d_time, command_str, room_id=None):
+    rid = groups.normalize_room_id(room_id)
+    state.database.delete_many(groups.room_message_query(rid))
+    return messages.add_system_message('管理员清除了聊天记录', room_id=rid)
 
 
 @register_command('change_color', permission='chat.change_color',
                   description='修改用户颜色：change_color 用户名 颜色')
-def cmd_change_color(username, parts, d_time, command_str):
+def cmd_change_color(username, parts, d_time, command_str, room_id=None):
     if len(parts) < 3:
         return None
     target_user, new_color = parts[1], parts[2]
     if target_user in state.usernames:
         users.set_user_color(target_user, new_color)
         state.logger.info('管理员将用户 %s 的颜色改为 %s', target_user, new_color)
-        return messages.add_system_message('管理员已更新 %s 的头像颜色' % target_user)
+        return messages.add_system_message('管理员已更新 %s 的头像颜色' % target_user, room_id=room_id)
     return None
 
 
 @register_command('delete', permission='chat.delete',
-                  description='删除最后 N 条消息：delete N')
-def cmd_delete(username, parts, d_time, command_str):
+                  description='删除当前会话最后 N 条消息：delete N')
+def cmd_delete(username, parts, d_time, command_str, room_id=None):
     if len(parts) < 2:
         return None
     try:
@@ -93,8 +100,9 @@ def cmd_delete(username, parts, d_time, command_str):
         count = 0
     if count <= 0:
         return None
-    docs = list(messages.iter_message_docs())
+    rid = groups.normalize_room_id(room_id)
+    docs = list(messages.iter_message_docs(rid))
     ids = [doc['_id'] for doc in docs[-count:] if '_id' in doc]
     if ids:
         state.database.delete_many({'_id': {'$in': ids}})
-    return messages.add_system_message('管理员删除了最后 %s 条消息' % count)
+    return messages.add_system_message('管理员删除了最后 %s 条消息' % count, room_id=rid)
