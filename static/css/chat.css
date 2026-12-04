@@ -4882,3 +4882,33 @@
     font-size: 0.74rem;
     color: var(--fg-muted);
 }
+
+/* ---- 终端恢复按钮收进右侧 WORKSPACE 栏，与外观/工具按钮对齐 ---- */
+.rail-actions .term-show-btn {
+    position: static;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    z-index: auto;
+    transform: none;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    color: var(--fg-primary);
+    font-size: 1.15rem;
+    letter-spacing: 0;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    transition: all var(--transition-speed);
+}
+.rail-actions .term-show-btn.visible {
+    display: flex;
+}
+.rail-actions .term-show-btn:hover {
+    background: var(--fg-primary);
+    color: var(--bg-primary);
+    border-color: var(--fg-primary);
+}

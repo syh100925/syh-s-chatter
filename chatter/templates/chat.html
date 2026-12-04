@@ -227,6 +227,7 @@
                 </button>
                 <div class="appearance-btn" id="appearanceBtn" title="外观设置" role="button" tabindex="0"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></div>
                 <div class="tools-btn" id="toolsBtn" title="工具集" role="button" tabindex="0"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></div>
+                <button type="button" class="term-show-btn" id="termShowBtn" title="显示终端" aria-label="显示终端"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></button>
                 {% if 'admin.panel' in permissions %}
                 <div class="admin-entry-btn" id="adminEntryBtn" title="管理面板" role="button" tabindex="0"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></div>
                 {% endif %}
@@ -260,14 +261,11 @@
                 </select>
                 <button type="button" id="termPinBtn" title="固定面板">固定</button>
                 <button type="button" id="termClearBtn" title="清空记录">清空</button>
-                <button type="button" id="termHideBtn" title="隐藏终端（可在右上角恢复）">隐藏</button>
+                <button type="button" id="termHideBtn" title="隐藏终端（可在右侧栏恢复）">隐藏</button>
             </span>
         </div>
         <div class="term-body" id="termBody"></div>
     </aside>
-    <!-- 终端隐藏后的恢复按钮 -->
-    <button type="button" class="term-show-btn" id="termShowBtn" title="显示终端">终端</button>
-
     <!-- 管理面板内容（按需加载，见 chat.js） -->
     <div id="adminWindowHost" hidden></div>
 
