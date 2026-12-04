@@ -6,7 +6,7 @@ import string
 
 from flask import jsonify, request
 
-from .. import attachments, auth, config, messages, permissions, plugin_manager, state, traffic, users
+from .. import attachments, auth, config, groups, messages, permissions, plugin_manager, state, traffic, users
 from ..state import logger
 from . import make_blueprint
 
@@ -329,6 +329,34 @@ def api_traffic():
     return jsonify({'ok': True, 'traffic': traffic.summary()})
 
 
+# ---------------- 会话（群组与私信全局查看） ----------------
+
+@bp.route('/admin/api/rooms', methods=['GET'])
+def api_admin_rooms():
+    actor, error = _require('admin.panel')
+    if error:
+        return error
+    items = groups.list_all_rooms_admin(actor)
+    return jsonify({
+        'ok': True,
+        'rooms': items,
+        'group_count': sum(1 for r in items if r['type'] == 'group'),
+        'dm_count': sum(1 for r in items if r['type'] == 'dm'),
+    })
+
+
+@bp.route('/admin/api/rooms/<room_id>/dissolve', methods=['POST'])
+def api_admin_room_dissolve(room_id):
+    actor, error = _require('admin.panel')
+    if error:
+        return error
+    ok, err, status = groups.dissolve_group(room_id, actor)
+    if not ok:
+        return auth.json_error(err or '解散失败', status)
+    logger.info('管理员 %s 解散了群组 %s', actor, room_id)
+    return jsonify({'ok': True, 'room_id': room_id})
+
+
 # ---------------- 数据库 ----------------
 
 @bp.route('/admin/api/database/stats', methods=['GET'])
@@ -351,10 +379,20 @@ def api_database_stats():
         db_stats = state.db.command('dbstats')
     except Exception:
         db_stats = {}
+    group_count = 0
+    dm_count = 0
+    if state.groups is not None:
+        try:
+            group_count = state.groups.count_documents({'type': 'group'})
+            dm_count = state.groups.count_documents({'type': 'dm'})
+        except Exception:
+            pass
     return jsonify({
         'ok': True,
         'stats': {
             'message_count': message_count,
+            'group_count': group_count,
+            'dm_count': dm_count,
             'collections': collections,
             'db_stats': db_stats,
         },
@@ -375,7 +413,21 @@ def api_database_messages():
     query = {'user': username} if username else {}
     docs = list(state.database.find(query).sort('_id', -1).limit(limit))
     docs.reverse()
-    return jsonify({'ok': True, 'messages': [messages.serialize_message(d, i) for i, d in enumerate(docs)]})
+    room_name_cache = {groups.PUBLIC_ROOM_ID: groups.PUBLIC_ROOM_NAME}
+    serialized = []
+    for i, d in enumerate(docs):
+        item = messages.serialize_message(d, i)
+        rid = item['room_id']
+        if rid not in room_name_cache:
+            rdoc = groups.get_room(rid)
+            if rdoc:
+                prefix = '私信: ' if rdoc.get('type') == 'dm' else '群: '
+                room_name_cache[rid] = prefix + groups.room_display_name(rdoc, None)
+            else:
+                room_name_cache[rid] = rid
+        item['room_name'] = room_name_cache[rid]
+        serialized.append(item)
+    return jsonify({'ok': True, 'messages': serialized})
 
 
 @bp.route('/admin/api/database/delete-user', methods=['POST'])
@@ -413,8 +465,21 @@ def api_uploads_list():
     actor, error = _require('admin.uploads')
     if error:
         return error
+    keyword = (request.args.get('q') or '').strip().lower()
+    try:
+        limit = int(request.args.get('limit', 50))
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(limit, 500))
+    try:
+        offset = max(0, int(request.args.get('offset', 0)))
+    except (TypeError, ValueError):
+        offset = 0
+
     root = os.path.abspath(attachments.upload_dir())
     items = []
+    total_count = 0
+    total_size = 0
     if os.path.isdir(root):
         for entry in os.scandir(root):
             try:
@@ -423,14 +488,21 @@ def api_uploads_list():
                 stat = entry.stat()
             except OSError:
                 continue
+            total_count += 1
+            total_size += stat.st_size
+            if keyword and keyword not in entry.name.lower():
+                continue
             items.append({'name': entry.name, 'size': stat.st_size, 'mtime': int(stat.st_mtime)})
     items.sort(key=lambda item: item['mtime'], reverse=True)
-    total_size = sum(item['size'] for item in items)
+    page_items = items[offset:offset + limit]
     return jsonify({
         'ok': True,
-        'files': items[:500],
-        'total': len(items),
+        'files': page_items,
+        'total': total_count,
+        'filtered_total': len(items),
         'total_size': total_size,
+        'has_more': offset + len(page_items) < len(items),
+        'next_offset': offset + len(page_items),
     })
 
 

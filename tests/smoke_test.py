@@ -734,7 +734,79 @@ def main():
         finally:
             state.STATIC_DIR = old_static_dir8
 
-        print('OK: 冒烟测试全部通过（15 项 + 前缀场景 A/B + 规范化场景 C/D + C++ 预览场景 E + 中文文件名场景 F + 批量上传场景 G + 群组私信与文件转发场景 H）')
+        # ============ 场景 I：管理员全局查看/审核模式、管理面板会话页与文件分页性能 ============
+        old_static_dir9 = state.STATIC_DIR
+        tmp_static9 = os.path.join(tmp, 'static')
+        try:
+            state.STATIC_DIR = tmp_static9
+            app9 = create_app(data_dir=tmp)
+            client9 = app9.test_client()
+
+            r_adm = client9.post('/chatts', data={'username': 'admin', 'password': 'admin123'})
+            assert r_adm.status_code == 200
+            adm_html = r_adm.data.decode('utf-8')
+            tok_adm9 = extract_token(adm_html)
+
+            r_ali = client9.post('/chatts', data={'username': 'alice', 'password': 'alice123'})
+            ali_html = r_ali.data.decode('utf-8')
+            tok_ali9 = extract_token(ali_html)
+
+            # 管理员页面应渲染审核模式控件，普通用户不应渲染
+            assert 'id="auditModeToggle"' in adm_html and 'id="auditRoomSection"' in adm_html, '管理员应可见审核模式入口'
+            assert 'id="auditModeToggle"' not in ali_html, '普通用户不应可见审核模式入口'
+
+            # 由普通用户 alice 创建与 bob 的群组和私信（不含 admin）
+            assert client9.post('/api/rooms/group', json={
+                'username': 'alice', 'update': tok_ali9, 'name': '秘密小组', 'members': ['bob']
+            }).status_code == 200
+            assert client9.post('/api/rooms/dm', json={
+                'username': 'alice', 'update': tok_ali9, 'target': 'bob'
+            }).status_code == 200
+
+            # 管理员直接通过正常 UI 的 /api/rooms 应能看到 alice/bob 的群组与私信
+            r_rooms = client9.post('/api/rooms', json={'username': 'admin', 'update': tok_adm9})
+            assert r_rooms.status_code == 200
+            adm_rooms = r_rooms.get_json()['rooms']
+            other_groups = [rm for rm in adm_rooms if rm['type'] == 'group' and rm.get('admin_view')]
+            other_dms = [rm for rm in adm_rooms if rm['type'] == 'dm' and rm.get('admin_view')]
+            assert other_groups, '管理员应能在正常 UI 列表中看到非成员群组'
+            assert other_dms and '↔' in other_dms[0]['name'], '管理员应能看到他人私信且名称显示双方用户名'
+
+            # 管理员可直接进入查看他人私信消息与群文件
+            target_dm = other_dms[0]['id']
+            assert client9.post('/chattss', json={'username': 'admin', 'update': tok_adm9, 'room_id': target_dm}).status_code == 200
+
+            # 群文件分页查询（向目标群再传 2 个文件，验证 limit=1 分页）
+            target_grp = other_groups[0]['id']
+            for idx in range(2):
+                r_u = client9.post('/chatts_file', data={
+                    'file': (_io6.BytesIO(('body-%d' % idx).encode('utf-8')), '分页测试_%d.txt' % idx),
+                    'username': 'admin', 'update': tok_adm9, 'room_id': target_grp,
+                }, content_type='multipart/form-data')
+                assert r_u.status_code == 200
+            p1 = client9.post('/api/rooms/%s/files' % target_grp, json={
+                'username': 'admin', 'update': tok_adm9, 'type': 'file', 'limit': 1, 'offset': 0
+            }).get_json()
+            assert len(p1['files']) == 1 and p1['has_more'] is True and p1['total'] >= 2, '群文件第一页分页异常：%r' % p1
+            p2 = client9.post('/api/rooms/%s/files' % target_grp, json={
+                'username': 'admin', 'update': tok_adm9, 'type': 'file', 'limit': 1, 'offset': p1['next_offset']
+            }).get_json()
+            assert len(p2['files']) == 1 and p2['files'][0]['id'] != p1['files'][0]['id'], '群文件第二页不应重复第一页'
+
+            # 管理面板：会话列表、数据库统计/消息会话名、上传分页
+            r_ar = client9.get('/admin/api/rooms?update=' + tok_adm9)
+            assert r_ar.status_code == 200 and r_ar.get_json()['group_count'] >= 1 and r_ar.get_json()['dm_count'] >= 1
+            r_ds = client9.get('/admin/api/database/stats?update=' + tok_adm9)
+            assert r_ds.status_code == 200 and r_ds.get_json()['stats']['group_count'] >= 1
+            r_dm = client9.get('/admin/api/database/messages?limit=5&update=' + tok_adm9)
+            assert r_dm.status_code == 200 and all('room_name' in m for m in r_dm.get_json()['messages'])
+            r_up_page = client9.get('/admin/api/uploads?limit=1&offset=0&q=分页测试&update=' + tok_adm9)
+            up_body = r_up_page.get_json()
+            assert r_up_page.status_code == 200 and len(up_body['files']) == 1 and up_body['has_more'] is True
+        finally:
+            state.STATIC_DIR = old_static_dir9
+
+        print('OK: 冒烟测试全部通过（15 项 + 场景 A~I 全部通过）')
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -1011,7 +1011,30 @@ function loadHtml2Canvas() {
             }
             function isCurrentGroupAdmin() {
                 const room = roomsMap.get(currentRoomId);
-                return Boolean(room && room.type === 'group' && (room.role === 'owner' || room.role === 'admin'));
+                return Boolean(room && room.type === 'group' && (room.role === 'owner' || room.role === 'admin' || room.role === 'site_admin'));
+            }
+            const auditModeStorageKey = 'chatter_audit_mode_' + currentUser;
+            const auditOrderStorageKey = 'chatter_audit_asc_' + currentUser;
+            let auditMode = Boolean(currentUserIsAdmin && localStorage.getItem(auditModeStorageKey) === '1');
+            let auditAscending = localStorage.getItem(auditOrderStorageKey) !== '0';
+            function formatRoomShortTime(ts) {
+                const sec = Number(ts || 0);
+                if (!sec) return '';
+                const d = new Date(sec * 1000);
+                const now = new Date();
+                const pad = n => (n < 10 ? '0' : '') + n;
+                const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+                if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+                    return hm;
+                }
+                return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm;
+            }
+            function isRoomNeedsAudit(room) {
+                if (!room || room.type === 'public') return false;
+                if (!room.has_messages) return false;
+                const seenTs = Number(roomLastSeen[room.id] || 0);
+                const lastTs = Number(room.last_message_at || 0);
+                return lastTs > seenTs + 0.5;
             }
 
             function unlockMentionAudio() {
@@ -2966,15 +2989,17 @@ function loadHtml2Canvas() {
                 if (room.type === 'dm') {
                     const peer = room.peer || room.name;
                     if (titleEl) titleEl.textContent = peer;
-                    if (subEl) subEl.textContent = onlineUserSet.has(peer) ? '私信 · 在线' : '私信';
-                    if (statusEl) statusEl.innerHTML = '[私信 · ' + escapeHtml(peer) + ']: <span>私密会话</span>';
+                    if (subEl) subEl.textContent = room.admin_view ? '私信 · 管理员审核' : (onlineUserSet.has(peer) ? '私信 · 在线' : '私信');
+                    if (statusEl) statusEl.innerHTML = '[私信 · ' + escapeHtml(peer) + ']: <span>' + (room.admin_view ? '管理员全局审核视图' : '私密会话') + '</span>';
                     if (filesLabelEl) filesLabelEl.textContent = '文件';
                     if (manageBtn) manageBtn.style.display = 'none';
                 } else if (room.type === 'group') {
-                    const roleText = room.role === 'owner' ? '群主' : (room.role === 'admin' ? '管理员' : '成员');
+                    const roleText = room.role === 'owner' ? '群主'
+                        : (room.role === 'admin' ? '管理员'
+                        : (room.role === 'site_admin' ? '站点管理员' : '成员'));
                     if (titleEl) titleEl.textContent = room.name;
                     if (subEl) subEl.textContent = (room.member_count || 0) + ' 人 · ' + roleText;
-                    if (statusEl) statusEl.innerHTML = '[群组 · ' + escapeHtml(room.name) + ']: <span>' + (room.member_count || 0) + ' 位成员</span>';
+                    if (statusEl) statusEl.innerHTML = '[群组 · ' + escapeHtml(room.name) + ']: <span>' + (room.member_count || 0) + ' 位成员' + (room.admin_view ? ' · 管理员审核' : '') + '</span>';
                     if (filesLabelEl) filesLabelEl.textContent = '群文件';
                     if (manageBtn) manageBtn.style.display = 'inline-flex';
                 } else {
@@ -2986,7 +3011,8 @@ function loadHtml2Canvas() {
                 }
             }
 
-            function renderRoomItem(room) {
+            function renderRoomItem(room, opts) {
+                opts = opts || {};
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'room-item' + (room.id === currentRoomId ? ' active' : '');
@@ -3000,7 +3026,7 @@ function loadHtml2Canvas() {
                     const peer = room.peer || room.name || '?';
                     av.textContent = peer.charAt(0).toUpperCase();
                     if (room.peer_color) av.style.borderColor = room.peer_color;
-                    if (onlineUserSet.has(peer)) av.classList.add('is-online');
+                    if (!room.admin_view && onlineUserSet.has(peer)) av.classList.add('is-online');
                 } else {
                     av.textContent = (room.name || '群').charAt(0).toUpperCase();
                 }
@@ -3015,11 +3041,28 @@ function loadHtml2Canvas() {
                 nameEl.textContent = room.name || '未命名';
                 top.appendChild(nameEl);
 
-                if (room.type === 'group') {
-                    const cnt = document.createElement('span');
-                    cnt.className = 'room-item-count';
-                    cnt.textContent = (room.member_count || 0) + '人';
-                    top.appendChild(cnt);
+                if (opts.auditView) {
+                    const typeBadge = document.createElement('span');
+                    typeBadge.className = 'room-badge' + (opts.needsAudit ? ' audit-pending' : '');
+                    typeBadge.textContent = (room.type === 'dm' ? '私' : '群') + (opts.needsAudit ? '·待审' : '');
+                    top.appendChild(typeBadge);
+                    const timeEl = document.createElement('span');
+                    timeEl.className = 'room-item-time';
+                    timeEl.textContent = formatRoomShortTime(room.last_message_at);
+                    if (timeEl.textContent) top.appendChild(timeEl);
+                } else {
+                    if (room.admin_view) {
+                        const globalBadge = document.createElement('span');
+                        globalBadge.className = 'room-badge audit-global';
+                        globalBadge.textContent = '全局';
+                        top.appendChild(globalBadge);
+                    }
+                    if (room.type === 'group') {
+                        const cnt = document.createElement('span');
+                        cnt.className = 'room-item-count';
+                        cnt.textContent = (room.member_count || 0) + '人';
+                        top.appendChild(cnt);
+                    }
                 }
 
                 const prev = document.createElement('span');
@@ -3037,10 +3080,12 @@ function loadHtml2Canvas() {
 
                 const seenTs = Number(roomLastSeen[room.id] || 0);
                 const lastTs = Number(room.last_message_at || 0);
-                if (room.id !== currentRoomId && lastTs > seenTs + 0.5 && room.last_message_user && room.last_message_user !== currentUser) {
+                const hasUnread = room.id !== currentRoomId && lastTs > seenTs + 0.5 &&
+                    (opts.auditView ? Boolean(room.has_messages) : (room.last_message_user && room.last_message_user !== currentUser));
+                if (hasUnread) {
                     const dot = document.createElement('span');
                     dot.className = 'room-unread-dot';
-                    dot.title = '有新消息';
+                    dot.title = opts.auditView ? '待审核新消息' : '有新消息';
                     btn.appendChild(dot);
                 }
 
@@ -3055,15 +3100,81 @@ function loadHtml2Canvas() {
                 const publicSlot = document.getElementById('publicRoomSlot');
                 const groupList = document.getElementById('groupRoomList');
                 const dmList = document.getElementById('dmRoomList');
+                const groupSection = document.getElementById('groupRoomSection');
+                const dmSection = document.getElementById('dmRoomSection');
+                const auditSection = document.getElementById('auditRoomSection');
+                const auditList = document.getElementById('auditRoomList');
+                const auditToggle = document.getElementById('auditModeToggle');
+                const auditOrderBtn = document.getElementById('auditOrderBtn');
+                const auditTitleEl = document.getElementById('auditSectionTitle');
                 if (!publicSlot || !groupList || !dmList) return;
 
                 publicSlot.replaceChildren();
                 groupList.replaceChildren();
                 dmList.replaceChildren();
+                if (auditList) auditList.replaceChildren();
 
                 const list = roomsList.length ? roomsList : [{ id: 'public', type: 'public', name: '公屏', member_count: allUsers.length }];
                 const pub = list.find(r => r.type === 'public' || r.id === 'public');
                 if (pub) publicSlot.appendChild(renderRoomItem(pub));
+
+                const isAuditActive = Boolean(currentUserIsAdmin && auditMode && auditSection && auditList);
+                if (auditToggle) {
+                    auditToggle.classList.toggle('active', isAuditActive);
+                    auditToggle.setAttribute('aria-pressed', isAuditActive ? 'true' : 'false');
+                }
+                if (auditOrderBtn) {
+                    auditOrderBtn.textContent = auditAscending ? '先→后' : '新→旧';
+                }
+
+                if (isAuditActive) {
+                    auditSection.style.display = '';
+                    if (groupSection) groupSection.style.display = 'none';
+                    if (dmSection) dmSection.style.display = 'none';
+
+                    const nonPublic = list.filter(r => r.type === 'group' || r.type === 'dm');
+                    const pending = nonPublic.filter(r => isRoomNeedsAudit(r));
+                    const reviewed = nonPublic.filter(r => !isRoomNeedsAudit(r));
+
+                    // 待审核会话严格按消息先后顺序排序（默认先→后，支持一键切换新→旧）
+                    pending.sort((a, b) => {
+                        const diff = (Number(a.last_message_at || 0) - Number(b.last_message_at || 0));
+                        return auditAscending ? diff : -diff;
+                    });
+                    // 已审核会话按最近活跃倒序排在下方
+                    reviewed.sort((a, b) => Number(b.last_message_at || 0) - Number(a.last_message_at || 0));
+
+                    if (auditTitleEl) {
+                        auditTitleEl.textContent = '待审核 (' + pending.length + ')';
+                    }
+                    if (!pending.length && !reviewed.length) {
+                        const empty = document.createElement('div');
+                        empty.className = 'room-empty';
+                        empty.textContent = '暂无群组或私信会话';
+                        auditList.appendChild(empty);
+                    } else {
+                        if (!pending.length) {
+                            const done = document.createElement('div');
+                            done.className = 'room-empty';
+                            done.textContent = '当前没有待审核的新消息';
+                            auditList.appendChild(done);
+                        } else {
+                            pending.forEach(r => auditList.appendChild(renderRoomItem(r, { auditView: true, needsAudit: true })));
+                        }
+                        if (reviewed.length) {
+                            const div = document.createElement('div');
+                            div.className = 'audit-divider';
+                            div.textContent = '已审核（' + reviewed.length + '）';
+                            auditList.appendChild(div);
+                            reviewed.forEach(r => auditList.appendChild(renderRoomItem(r, { auditView: true, needsAudit: false })));
+                        }
+                    }
+                    return;
+                }
+
+                if (auditSection) auditSection.style.display = 'none';
+                if (groupSection) groupSection.style.display = '';
+                if (dmSection) dmSection.style.display = '';
 
                 const groupsArr = list.filter(r => r.type === 'group');
                 if (groupsArr.length === 0) {
@@ -3271,8 +3382,8 @@ function loadHtml2Canvas() {
                             updateRoomHeader();
                             renderRoomRail();
 
-                            const isOwner = room.role === 'owner';
-                            const isAdmin = room.role === 'owner' || room.role === 'admin';
+                            const isOwner = room.role === 'owner' || room.role === 'site_admin';
+                            const isAdmin = room.role === 'owner' || room.role === 'admin' || room.role === 'site_admin';
                             const members = room.members || [];
                             const memberNames = new Set(members.map(m => m.username));
                             const invitable = allUsers.filter(uName => uName && !memberNames.has(uName));
@@ -3576,83 +3687,139 @@ function loadHtml2Canvas() {
                         <div class="room-files-list" id="roomFilesList">
                             <div class="room-empty">正在加载文件列表...</div>
                         </div>
+                        <div class="room-files-footer" id="roomFilesFooter">
+                            <span id="roomFilesCount">加载中...</span>
+                            <button type="button" class="room-btn" id="roomFilesMoreBtn" style="display:none;">加载更多</button>
+                        </div>
                     </div>`;
 
                 const listEl = c.querySelector('#roomFilesList');
                 const searchEl = c.querySelector('#roomFilesSearch');
+                const countEl = c.querySelector('#roomFilesCount');
+                const moreBtn = c.querySelector('#roomFilesMoreBtn');
                 const tabs = Array.from(c.querySelectorAll('.room-tab-btn'));
+                const FILES_PAGE_SIZE = 40;
                 let activeType = 'all';
-                let cachedFiles = [];
+                let loadedCount = 0;
+                let totalCount = 0;
+                let nextOffset = 0;
+                let hasMoreFiles = false;
+                let loadingFiles = false;
+                let requestSeq = 0;
+                let searchTimer = null;
 
-                function renderFiles() {
-                    const kw = (searchEl.value || '').trim().toLowerCase();
-                    const filtered = cachedFiles.filter(f => {
-                        if (activeType !== 'all' && f.type !== activeType) return false;
-                        if (kw && !f.filename.toLowerCase().includes(kw) && !f.user.toLowerCase().includes(kw)) return false;
-                        return true;
-                    });
-                    listEl.replaceChildren();
-                    if (!filtered.length) {
-                        const empty = document.createElement('div');
-                        empty.className = 'room-empty';
-                        empty.textContent = '当前会话暂无匹配的文件';
-                        listEl.appendChild(empty);
-                        return;
+                function buildFileRow(item) {
+                    const row = document.createElement('div');
+                    row.className = 'room-file-row';
+
+                    const thumb = document.createElement('div');
+                    thumb.className = 'room-file-thumb';
+                    const fileUrl = uploadUrl(item.filename);
+                    if (item.type === 'image') {
+                        const img = document.createElement('img');
+                        img.src = fileUrl;
+                        img.alt = item.filename;
+                        img.loading = 'lazy';
+                        img.decoding = 'async';
+                        thumb.appendChild(img);
+                    } else {
+                        thumb.innerHTML = fileIconHtml(item.filename, item.file_hash);
                     }
-                    filtered.forEach(item => {
-                        const row = document.createElement('div');
-                        row.className = 'room-file-row';
 
-                        const thumb = document.createElement('div');
-                        thumb.className = 'room-file-thumb';
-                        const fileUrl = uploadUrl(item.filename);
-                        if (item.type === 'image') {
-                            const img = document.createElement('img');
-                            img.src = fileUrl;
-                            img.alt = item.filename;
-                            thumb.appendChild(img);
+                    const info = document.createElement('div');
+                    info.className = 'room-file-info';
+                    const nameEl = document.createElement('div');
+                    nameEl.className = 'room-file-name';
+                    nameEl.textContent = item.filename;
+                    nameEl.title = item.filename;
+
+                    const sub = document.createElement('div');
+                    sub.className = 'room-file-sub';
+                    const typeLabel = item.type === 'image' ? '图片' : (item.type === 'audio' ? '音频' : '文件');
+                    const sizeText = item.file_size != null ? formatBytes(item.file_size) : '';
+                    sub.textContent = [typeLabel, item.user, item.time, sizeText].filter(Boolean).join(' · ');
+                    info.append(nameEl, sub);
+
+                    const actions = document.createElement('div');
+                    actions.className = 'room-file-actions';
+
+                    const viewBtn = document.createElement('button');
+                    viewBtn.type = 'button';
+                    viewBtn.className = 'room-btn';
+                    viewBtn.textContent = '查看';
+                    viewBtn.addEventListener('click', () => openFileWindow(fileUrl, item.filename, item.file_hash));
+
+                    const dlBtn = document.createElement('button');
+                    dlBtn.type = 'button';
+                    dlBtn.className = 'room-btn';
+                    dlBtn.textContent = '下载';
+                    dlBtn.addEventListener('click', () => fileDownload(fileUrl, item.filename));
+
+                    const fwdBtn = document.createElement('button');
+                    fwdBtn.type = 'button';
+                    fwdBtn.className = 'room-btn primary';
+                    fwdBtn.textContent = '转发';
+                    fwdBtn.addEventListener('click', () => openForwardWindow(item));
+
+                    actions.append(viewBtn, dlBtn, fwdBtn);
+                    row.append(thumb, info, actions);
+                    return row;
+                }
+
+                function updateFooter() {
+                    countEl.textContent = totalCount > 0
+                        ? ('已加载 ' + loadedCount + ' / 共 ' + totalCount + ' 个文件')
+                        : '共 0 个文件';
+                    moreBtn.style.display = hasMoreFiles ? '' : 'none';
+                    moreBtn.disabled = loadingFiles;
+                    moreBtn.textContent = loadingFiles ? '加载中...' : '加载更多';
+                }
+
+                function fetchPage(append) {
+                    if (loadingFiles && append) return;
+                    const seq = ++requestSeq;
+                    loadingFiles = true;
+                    if (!append) {
+                        loadedCount = 0;
+                        nextOffset = 0;
+                        hasMoreFiles = false;
+                        listEl.innerHTML = '<div class="room-empty">正在加载文件列表...</div>';
+                    }
+                    updateFooter();
+                    postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/files'), {
+                        type: activeType,
+                        q: (searchEl.value || '').trim(),
+                        limit: FILES_PAGE_SIZE,
+                        offset: append ? nextOffset : 0
+                    }).then(res => {
+                        if (seq !== requestSeq) return;
+                        const batch = Array.isArray(res.files) ? res.files : [];
+                        totalCount = Number(res.total != null ? res.total : batch.length);
+                        hasMoreFiles = Boolean(res.has_more);
+                        nextOffset = Number(res.next_offset != null ? res.next_offset : (loadedCount + batch.length));
+                        if (!append) listEl.replaceChildren();
+                        if (!append && !batch.length) {
+                            const empty = document.createElement('div');
+                            empty.className = 'room-empty';
+                            empty.textContent = '当前会话暂无匹配的文件';
+                            listEl.appendChild(empty);
                         } else {
-                            thumb.innerHTML = fileIconHtml(item.filename, item.file_hash);
+                            const frag = document.createDocumentFragment();
+                            batch.forEach(item => frag.appendChild(buildFileRow(item)));
+                            listEl.appendChild(frag);
+                            loadedCount += batch.length;
                         }
-
-                        const info = document.createElement('div');
-                        info.className = 'room-file-info';
-                        const nameEl = document.createElement('div');
-                        nameEl.className = 'room-file-name';
-                        nameEl.textContent = item.filename;
-                        nameEl.title = item.filename;
-
-                        const sub = document.createElement('div');
-                        sub.className = 'room-file-sub';
-                        const typeLabel = item.type === 'image' ? '图片' : (item.type === 'audio' ? '音频' : '文件');
-                        const sizeText = item.file_size != null ? formatBytes(item.file_size) : '';
-                        sub.textContent = [typeLabel, item.user, item.time, sizeText].filter(Boolean).join(' · ');
-                        info.append(nameEl, sub);
-
-                        const actions = document.createElement('div');
-                        actions.className = 'room-file-actions';
-
-                        const viewBtn = document.createElement('button');
-                        viewBtn.type = 'button';
-                        viewBtn.className = 'room-btn';
-                        viewBtn.textContent = '查看';
-                        viewBtn.addEventListener('click', () => openFileWindow(fileUrl, item.filename, item.file_hash));
-
-                        const dlBtn = document.createElement('button');
-                        dlBtn.type = 'button';
-                        dlBtn.className = 'room-btn';
-                        dlBtn.textContent = '下载';
-                        dlBtn.addEventListener('click', () => fileDownload(fileUrl, item.filename));
-
-                        const fwdBtn = document.createElement('button');
-                        fwdBtn.type = 'button';
-                        fwdBtn.className = 'room-btn primary';
-                        fwdBtn.textContent = '转发';
-                        fwdBtn.addEventListener('click', () => openForwardWindow(item));
-
-                        actions.append(viewBtn, dlBtn, fwdBtn);
-                        row.append(thumb, info, actions);
-                        listEl.appendChild(row);
+                    }).catch(err => {
+                        if (seq !== requestSeq) return;
+                        if (!append) {
+                            listEl.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
+                        } else {
+                            alert(err.message || '加载更多失败');
+                        }
+                    }).finally(() => {
+                        if (seq !== requestSeq) return;
+                        loadingFiles = false;
+                        updateFooter();
                     });
                 }
 
@@ -3661,19 +3828,21 @@ function loadHtml2Canvas() {
                         tabs.forEach(t => t.classList.remove('active'));
                         btn.classList.add('active');
                         activeType = btn.dataset.type || 'all';
-                        renderFiles();
+                        fetchPage(false);
                     });
                 });
-                searchEl.addEventListener('input', renderFiles);
+                searchEl.addEventListener('input', () => {
+                    clearTimeout(searchTimer);
+                    searchTimer = setTimeout(() => fetchPage(false), 250);
+                });
+                moreBtn.addEventListener('click', () => fetchPage(true));
+                listEl.addEventListener('scroll', () => {
+                    if (hasMoreFiles && !loadingFiles && listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120) {
+                        fetchPage(true);
+                    }
+                });
 
-                postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/files'), {})
-                    .then(res => {
-                        cachedFiles = Array.isArray(res.files) ? res.files : [];
-                        renderFiles();
-                    })
-                    .catch(err => {
-                        listEl.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
-                    });
+                fetchPage(false);
             }
 
             const createGroupBtn = document.getElementById('createGroupBtn');
@@ -3684,6 +3853,32 @@ function loadHtml2Canvas() {
             if (roomFilesBtn) roomFilesBtn.addEventListener('click', () => openRoomFilesWindow(currentRoomId));
             const groupManageBtn = document.getElementById('groupManageBtn');
             if (groupManageBtn) groupManageBtn.addEventListener('click', () => openGroupManageWindow(currentRoomId));
+            const auditModeToggle = document.getElementById('auditModeToggle');
+            if (auditModeToggle) {
+                auditModeToggle.addEventListener('click', () => {
+                    auditMode = !auditMode;
+                    try { localStorage.setItem(auditModeStorageKey, auditMode ? '1' : '0'); } catch (_) {}
+                    renderRoomRail();
+                });
+            }
+            const auditOrderBtn = document.getElementById('auditOrderBtn');
+            if (auditOrderBtn) {
+                auditOrderBtn.addEventListener('click', () => {
+                    auditAscending = !auditAscending;
+                    try { localStorage.setItem(auditOrderStorageKey, auditAscending ? '1' : '0'); } catch (_) {}
+                    renderRoomRail();
+                });
+            }
+            const auditMarkAllBtn = document.getElementById('auditMarkAllBtn');
+            if (auditMarkAllBtn) {
+                auditMarkAllBtn.addEventListener('click', () => {
+                    roomsList.forEach(r => {
+                        if (r.type !== 'public') markRoomSeen(r.id, r.last_message_at);
+                    });
+                    renderRoomRail();
+                    showHintToast('已将全部会话标记为已审');
+                });
+            }
 
             // ================================================================
             //  11. 初始化：加载消息 + 选择模式状态恢复
@@ -3705,6 +3900,8 @@ function loadHtml2Canvas() {
                 toggleSelectMode: toggleSelectMode,
                 clearSelected: clearSelected,
                 renderMessages: renderMessages,
+                switchRoom: switchRoom,
+                fetchRooms: fetchRooms,
             };
 
             updateRoomHeader();

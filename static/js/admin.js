@@ -34,6 +34,40 @@
         return (i ? n.toFixed(1) : String(Math.round(n))) + ' ' + units[i];
     }
 
+    let _colorCtx = null;
+    function toHexColor(value, fallback) {
+        const fb = fallback || '#808080';
+        const raw = String(value || '').trim();
+        if (!raw) return fb;
+        if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw.toLowerCase();
+        if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+            return ('#' + raw[1] + raw[1] + raw[2] + raw[2] + raw[3] + raw[3]).toLowerCase();
+        }
+        try {
+            if (!_colorCtx) {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                _colorCtx = canvas.getContext('2d');
+            }
+            if (_colorCtx) {
+                const sentinel = '#010203';
+                _colorCtx.fillStyle = sentinel;
+                _colorCtx.fillStyle = raw;
+                const resolved = _colorCtx.fillStyle;
+                if (resolved === sentinel && raw.toLowerCase() !== sentinel && raw.toLowerCase() !== 'rgb(1, 2, 3)') {
+                    return fb;
+                }
+                if (/^#[0-9a-fA-F]{6}$/.test(resolved)) return resolved.toLowerCase();
+                const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(resolved);
+                if (m) {
+                    const hex = function (v) { return ('0' + Math.max(0, Math.min(255, parseInt(v, 10))).toString(16)).slice(-2); };
+                    return '#' + hex(m[1]) + hex(m[2]) + hex(m[3]);
+                }
+            }
+        } catch (_) {}
+        return fb;
+    }
+
     function api(path, method, body) {
         // token 统一随 query 携带（服务端 request_token 优先读 args），并加 header 兜底
         const opts = {
@@ -91,6 +125,7 @@
     const SECTION_TITLES = {
         users: '用户',
         groups: '权限组',
+        rooms: '会话',
         plugins: '插件',
         uploads: '上传',
         traffic: '流量',
@@ -344,7 +379,7 @@
                     (isSelf ? '<span class="admin-badge admin-badge-self">我</span>' : '');
                 html += '<tr>' +
                     '<td>' + esc(u.username) + badges + '</td>' +
-                    '<td><input type="color" class="admin-color" data-user="' + esc(u.username) + '" value="' + esc(u.color) + '"></td>' +
+                    '<td><input type="color" class="admin-color" data-user="' + esc(u.username) + '" value="' + esc(toHexColor(u.color)) + '"></td>' +
                     '<td><select class="admin-group-sel" data-user="' + esc(u.username) + '"' + (protectedRow ? ' disabled' : '') + '>' + groupOptions(groups, u.group) + '</select>' +
                     (u.group === defaultGroup ? '<div class="admin-hint">默认组</div>' : '') + '</td>' +
                     '<td>' + (u.is_admin ? '<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>' : '') + '</td>' +
@@ -815,49 +850,92 @@
                 });
             }
 
-            function refreshList() {
-                api('/admin/api/uploads').then(function (data) {
-                    statsEl.textContent = '共 ' + data.total + ' 个文件 · ' + formatBytes(data.total_size);
-                    const box = el.querySelector('#uploadFileList');
-                    if (!data.files.length) {
-                        box.innerHTML = '<div class="admin-hint">暂无文件</div>';
-                        return;
-                    }
-                    let rows = '<table class="admin-table"><thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
-                    data.files.forEach(function (f) {
-                        rows += '<tr>' +
-                            '<td class="admin-desc"><a href="' + BASE + '/static/uploads/' + encodeURIComponent(f.name) + '" target="_blank" rel="noopener" style="color:inherit;">' + esc(f.name) + '</a></td>' +
-                            '<td>' + formatBytes(f.size) + '</td>' +
-                            '<td>' + esc(new Date(f.mtime * 1000).toLocaleString()) + '</td>' +
-                            '<td class="admin-ops">' +
-                            '<button class="admin-btn admin-btn-sm" data-copy="' + esc(f.name) + '">复制链接</button> ' +
-                            '<button class="admin-btn admin-btn-sm admin-btn-danger" data-del="' + esc(f.name) + '">删除</button></td></tr>';
-                    });
-                    rows += '</tbody></table>';
-                    box.innerHTML = rows;
+            let uploadItems = [];
+            let uploadHasMore = false;
+            let uploadNextOffset = 0;
+            let uploadSearchKeyword = '';
+            let uploadSearchTimer = null;
+            let uploadLoading = false;
 
-                    box.querySelectorAll('[data-copy]').forEach(function (btn) {
-                        btn.addEventListener('click', function () {
-                            const url = location.origin + BASE + '/static/uploads/' + encodeURIComponent(btn.getAttribute('data-copy'));
-                            copyText(url);
+            function renderUploadTable() {
+                const box = el.querySelector('#uploadFileList');
+                let searchBar = el.querySelector('#uploadSearchInput');
+                if (!searchBar) {
+                    const wrap = document.createElement('div');
+                    wrap.className = 'admin-row';
+                    wrap.style.marginBottom = '8px';
+                    wrap.innerHTML = '<input type="text" id="uploadSearchInput" class="admin-input" placeholder="按文件名搜索...">';
+                    box.parentNode.insertBefore(wrap, box);
+                    searchBar = wrap.querySelector('#uploadSearchInput');
+                    searchBar.addEventListener('input', function () {
+                        clearTimeout(uploadSearchTimer);
+                        uploadSearchTimer = setTimeout(function () {
+                            uploadSearchKeyword = searchBar.value.trim();
+                            refreshList(false);
+                        }, 250);
+                    });
+                }
+                if (!uploadItems.length) {
+                    box.innerHTML = '<div class="admin-hint">暂无文件</div>';
+                    return;
+                }
+                let rows = '<table class="admin-table"><thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+                uploadItems.forEach(function (f) {
+                    rows += '<tr>' +
+                        '<td class="admin-desc"><a href="' + BASE + '/static/uploads/' + encodeURIComponent(f.name) + '" target="_blank" rel="noopener" style="color:inherit;">' + esc(f.name) + '</a></td>' +
+                        '<td>' + formatBytes(f.size) + '</td>' +
+                        '<td>' + esc(new Date(f.mtime * 1000).toLocaleString()) + '</td>' +
+                        '<td class="admin-ops">' +
+                        '<button class="admin-btn admin-btn-sm" data-copy="' + esc(f.name) + '">复制链接</button> ' +
+                        '<button class="admin-btn admin-btn-sm admin-btn-danger" data-del="' + esc(f.name) + '">删除</button></td></tr>';
+                });
+                rows += '</tbody></table>';
+                if (uploadHasMore) {
+                    rows += '<div style="text-align:center; margin-top:10px;"><button type="button" class="admin-btn admin-btn-sm" id="uploadLoadMoreBtn">加载更多</button></div>';
+                }
+                box.innerHTML = rows;
+
+                const moreBtn = box.querySelector('#uploadLoadMoreBtn');
+                if (moreBtn) {
+                    moreBtn.addEventListener('click', function () { refreshList(true); });
+                }
+                box.querySelectorAll('[data-copy]').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const url = location.origin + BASE + '/static/uploads/' + encodeURIComponent(btn.getAttribute('data-copy'));
+                        copyText(url);
+                    });
+                });
+                box.querySelectorAll('[data-del]').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const name = btn.getAttribute('data-del');
+                        adminConfirm('删除文件「' + name + '」？\n聊天中引用该文件的链接将失效。', {
+                            title: '删除文件',
+                            confirmText: '删除',
+                        }).then(function (ok) {
+                            if (!ok) return;
+                            api('/admin/api/uploads/delete', 'POST', { name: name })
+                                .then(function () { toast('已删除'); refreshList(false); })
+                                .catch(function (err) { toast(err.message, true); });
                         });
                     });
-                    box.querySelectorAll('[data-del]').forEach(function (btn) {
-                        btn.addEventListener('click', function () {
-                            const name = btn.getAttribute('data-del');
-                            adminConfirm('删除文件「' + name + '」？\n聊天中引用该文件的链接将失效。', {
-                                title: '删除文件',
-                                confirmText: '删除',
-                            }).then(function (ok) {
-                                if (!ok) return;
-                                api('/admin/api/uploads/delete', 'POST', { name: name })
-                                    .then(function () { toast('已删除'); refreshList(); })
-                                    .catch(function (err) { toast(err.message, true); });
-                            });
-                        });
-                    });
+                });
+            }
+
+            function refreshList(append) {
+                if (uploadLoading) return;
+                uploadLoading = true;
+                const offset = append ? uploadNextOffset : 0;
+                const qs = '/admin/api/uploads?limit=50&offset=' + offset + (uploadSearchKeyword ? '&q=' + encodeURIComponent(uploadSearchKeyword) : '');
+                api(qs).then(function (data) {
+                    statsEl.textContent = '共 ' + data.total + ' 个文件 · ' + formatBytes(data.total_size);
+                    uploadItems = append ? uploadItems.concat(data.files || []) : (data.files || []);
+                    uploadHasMore = Boolean(data.has_more);
+                    uploadNextOffset = Number(data.next_offset || uploadItems.length);
+                    renderUploadTable();
                 }).catch(function (err) {
                     el.querySelector('#uploadFileList').innerHTML = '<div class="admin-error">' + esc(err.message) + '</div>';
+                }).finally(function () {
+                    uploadLoading = false;
                 });
             }
 
@@ -954,6 +1032,8 @@
             const stats = data.stats;
             let html = '<div class="admin-cards">' +
                 '<div class="admin-card"><div class="admin-card-value">' + stats.message_count + '</div><div class="admin-card-label">消息总数</div></div>' +
+                '<div class="admin-card"><div class="admin-card-value">' + (stats.group_count || 0) + '</div><div class="admin-card-label">群组数</div></div>' +
+                '<div class="admin-card"><div class="admin-card-value">' + (stats.dm_count || 0) + '</div><div class="admin-card-label">私信会话</div></div>' +
                 '<div class="admin-card"><div class="admin-card-value">' + stats.collections.join('、') + '</div><div class="admin-card-label">集合</div></div>' +
                 '</div>';
             html += '<div class="admin-section-title">数据库信息</div><pre class="admin-pre">' + esc(JSON.stringify(stats.db_stats, null, 2)) + '</pre>';
@@ -972,9 +1052,9 @@
                 const box = el.querySelector('#msgList');
                 box.innerHTML = '<div class="admin-loading">加载中</div>';
                 api('/admin/api/database/messages?user=' + encodeURIComponent(user) + '&limit=20').then(function (data) {
-                    let rows = '<table class="admin-table"><thead><tr><th>时间</th><th>用户</th><th>内容</th></tr></thead><tbody>';
+                    let rows = '<table class="admin-table"><thead><tr><th>时间</th><th>会话</th><th>用户</th><th>内容</th></tr></thead><tbody>';
                     data.messages.forEach(function (m) {
-                        rows += '<tr><td>' + esc(m.time) + '</td><td>' + esc(m.user) + '</td><td class="admin-desc">' + esc(truncate(m.content, 60)) + '</td></tr>';
+                        rows += '<tr><td>' + esc(m.time) + '</td><td>' + esc(m.room_name || m.room_id || '公屏') + '</td><td>' + esc(m.user) + '</td><td class="admin-desc">' + esc(truncate(m.content, 60)) + '</td></tr>';
                     });
                     rows += '</tbody></table>';
                     box.innerHTML = rows || '<div class="admin-hint">暂无消息</div>';
@@ -1207,11 +1287,128 @@
         });
     }
 
+    // ---------------- 会话（群组与私信全局查看） ----------------
+
+    function loadRooms() {
+        const el = page('rooms');
+        api('/admin/api/rooms').then(function (data) {
+            const allRooms = data.rooms || [];
+            let activeType = 'all';
+            let keyword = '';
+
+            let html =
+                '<div class="admin-cards">' +
+                '<div class="admin-card"><div class="admin-card-value">' + (data.group_count || 0) + '</div><div class="admin-card-label">群组总数</div></div>' +
+                '<div class="admin-card"><div class="admin-card-value">' + (data.dm_count || 0) + '</div><div class="admin-card-label">私信会话</div></div>' +
+                '</div>' +
+                '<div class="admin-row">' +
+                '<button type="button" class="admin-btn admin-btn-sm" data-rtype="all">全部</button>' +
+                '<button type="button" class="admin-btn admin-btn-sm" data-rtype="group">群组</button>' +
+                '<button type="button" class="admin-btn admin-btn-sm" data-rtype="dm">私信</button>' +
+                '<input type="text" id="adminRoomSearch" class="admin-input" placeholder="搜索群名或成员...">' +
+                '<button type="button" class="admin-btn admin-btn-sm" id="adminRoomRefreshBtn">刷新</button>' +
+                '</div>' +
+                '<div id="adminRoomTableBox"></div>';
+            el.innerHTML = html;
+
+            function renderTable() {
+                const box = el.querySelector('#adminRoomTableBox');
+                const kw = keyword.toLowerCase();
+                const list = allRooms.filter(function (r) {
+                    if (activeType !== 'all' && r.type !== activeType) return false;
+                    if (!kw) return true;
+                    const memStr = (r.members || []).join(',').toLowerCase();
+                    return String(r.name || '').toLowerCase().indexOf(kw) !== -1 || memStr.indexOf(kw) !== -1;
+                });
+                if (!list.length) {
+                    box.innerHTML = '<div class="admin-hint">暂无匹配的群组或私信</div>';
+                    return;
+                }
+                let rows = '<table class="admin-table"><thead><tr><th>类型</th><th>名称</th><th>成员</th><th>消息数</th><th>最新消息</th><th>操作</th></tr></thead><tbody>';
+                list.forEach(function (r) {
+                    const typeLabel = r.type === 'dm' ? '私信' : '群组';
+                    const memText = (r.members || []).join('、');
+                    const ownerTag = r.owner ? ('（群主: ' + r.owner + '）') : '';
+                    const preview = r.last_message_preview
+                        ? ((r.last_message_user ? r.last_message_user + ': ' : '') + r.last_message_preview)
+                        : '暂无消息';
+                    rows += '<tr>' +
+                        '<td>' + typeLabel + '</td>' +
+                        '<td>' + esc(r.name) + '</td>' +
+                        '<td class="admin-desc">' + esc(truncate(memText + ownerTag, 48)) + '</td>' +
+                        '<td>' + (r.message_count || 0) + '</td>' +
+                        '<td class="admin-desc">' + esc(truncate(preview, 40)) + '</td>' +
+                        '<td class="admin-ops">' +
+                        (window.__chat && typeof window.__chat.switchRoom === 'function'
+                            ? '<button type="button" class="admin-btn admin-btn-sm" data-open-room="' + esc(r.id) + '">查看</button> '
+                            : '') +
+                        (r.type === 'group'
+                            ? '<button type="button" class="admin-btn admin-btn-sm admin-btn-danger" data-dissolve-room="' + esc(r.id) + '" data-room-name="' + esc(r.name) + '">解散</button>'
+                            : '') +
+                        '</td></tr>';
+                });
+                rows += '</tbody></table>';
+                box.innerHTML = rows;
+
+                box.querySelectorAll('[data-open-room]').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const rid = btn.getAttribute('data-open-room');
+                        if (window.__chat && typeof window.__chat.switchRoom === 'function') {
+                            window.__chat.switchRoom(rid);
+                            const adminWin = btn.closest('.draggable-window');
+                            if (adminWin) {
+                                const closeBtn = adminWin.querySelector('.window-close');
+                                if (closeBtn) closeBtn.click();
+                            }
+                        }
+                    });
+                });
+                box.querySelectorAll('[data-dissolve-room]').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const rid = btn.getAttribute('data-dissolve-room');
+                        const rname = btn.getAttribute('data-room-name');
+                        adminConfirm('确认解散群组「' + rname + '」？此操作不可恢复。', {
+                            title: '解散群组',
+                            confirmText: '解散',
+                        }).then(function (ok) {
+                            if (!ok) return;
+                            api('/admin/api/rooms/' + encodeURIComponent(rid) + '/dissolve', 'POST', {})
+                                .then(function () {
+                                    toast('已解散群组');
+                                    loadRooms();
+                                    if (window.__chat && typeof window.__chat.fetchRooms === 'function') {
+                                        window.__chat.fetchRooms();
+                                    }
+                                })
+                                .catch(function (err) { toast(err.message, true); });
+                        });
+                    });
+                });
+            }
+
+            el.querySelectorAll('[data-rtype]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    activeType = btn.getAttribute('data-rtype') || 'all';
+                    renderTable();
+                });
+            });
+            el.querySelector('#adminRoomSearch').addEventListener('input', function (e) {
+                keyword = e.target.value.trim();
+                renderTable();
+            });
+            el.querySelector('#adminRoomRefreshBtn').addEventListener('click', loadRooms);
+            renderTable();
+        }).catch(function (err) {
+            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
+        });
+    }
+
     // ---------------- 加载器表 ----------------
 
     const loaders = {
         users: loadUsers,
         groups: loadGroups,
+        rooms: loadRooms,
         plugins: loadPlugins,
         uploads: loadUploads,
         traffic: loadTraffic,

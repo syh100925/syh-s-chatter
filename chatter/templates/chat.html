@@ -95,10 +95,16 @@
     <!-- 应用外壳：左会话栏（公屏/群组/私信）+ 中间对话 + 右 app-rail 的三栏 grid -->
     <div class="app-shell">
 
-    <!-- 左栏：公屏、群组与私信浏览 -->
+    <!-- 左栏：公屏、群组与私信浏览（管理员可切换审核模式） -->
     <aside class="room-rail" id="roomRail" aria-label="会话列表">
         <div class="room-rail-brand">
             <span class="room-rail-site">{{ site_title }}</span>
+            {% if is_admin %}
+            <button type="button" class="audit-mode-btn" id="auditModeToggle" title="切换管理员审核模式（按消息先后顺序排列待审群组与私信）" aria-pressed="false">
+                <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+                <span>审核</span>
+            </button>
+            {% endif %}
         </div>
         <div class="room-section">
             <div class="room-section-head">
@@ -106,7 +112,19 @@
             </div>
             <div class="room-list" id="publicRoomSlot"></div>
         </div>
-        <div class="room-section room-section-grow">
+        {% if is_admin %}
+        <div class="room-section room-section-grow" id="auditRoomSection" style="display:none;">
+            <div class="room-section-head">
+                <span class="room-section-title" id="auditSectionTitle">待审核队列</span>
+                <div class="audit-head-controls">
+                    <button type="button" class="audit-mini-btn" id="auditOrderBtn" title="切换消息排序方向">先→后</button>
+                    <button type="button" class="audit-mini-btn" id="auditMarkAllBtn" title="将全部会话标记为已审">全已审</button>
+                </div>
+            </div>
+            <div class="room-list" id="auditRoomList"></div>
+        </div>
+        {% endif %}
+        <div class="room-section room-section-grow" id="groupRoomSection">
             <div class="room-section-head">
                 <span class="room-section-title">群组</span>
                 <button type="button" class="room-add-btn" id="createGroupBtn" title="创建新群组" aria-label="创建新群组">
@@ -115,7 +133,7 @@
             </div>
             <div class="room-list" id="groupRoomList"></div>
         </div>
-        <div class="room-section room-section-grow">
+        <div class="room-section room-section-grow" id="dmRoomSection">
             <div class="room-section-head">
                 <span class="room-section-title">私信</span>
                 <button type="button" class="room-add-btn" id="startDmBtn" title="发起私信" aria-label="发起私信">

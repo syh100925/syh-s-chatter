@@ -3,7 +3,7 @@ import hashlib
 import time
 import uuid
 
-from . import state, users
+from . import permissions, state, users
 
 PUBLIC_ROOM_ID = 'public'
 PUBLIC_ROOM_NAME = '公屏'
@@ -71,17 +71,24 @@ def is_group_admin(room, username):
     return username in (room.get('admins') or [])
 
 
+def is_site_admin(username):
+    return bool(username and permissions.is_admin(username))
+
+
 def can_access_room(username, room_id):
-    """检查用户是否有权访问指定会话，返回 (ok, room_doc, error_message)。"""
+    """检查用户是否有权访问指定会话，返回 (ok, room_doc, error_message)。
+
+    站点管理员可直接访问所有群组与私信会话以便正常 UI 审核。
+    """
     rid = normalize_room_id(room_id)
     if rid == PUBLIC_ROOM_ID:
         return True, get_room(PUBLIC_ROOM_ID), None
     room = get_room(rid)
     if not room:
         return False, None, '会话不存在'
-    if username not in (room.get('members') or []):
-        return False, None, '您不是该会话成员'
-    return True, room, None
+    if username in (room.get('members') or []) or is_site_admin(username):
+        return True, room, None
+    return False, None, '您不是该会话成员'
 
 
 def room_display_name(room, viewer):
@@ -90,9 +97,13 @@ def room_display_name(room, viewer):
     if room.get('type') == 'public' or room.get('id') == PUBLIC_ROOM_ID:
         return PUBLIC_ROOM_NAME
     if room.get('type') == 'dm':
-        members = room.get('members') or []
-        others = [m for m in members if m != viewer]
-        return others[0] if others else (members[0] if members else '私信')
+        members = list(room.get('members') or [])
+        if viewer and viewer in members:
+            others = [m for m in members if m != viewer]
+            return others[0] if others else (members[0] if members else '私信')
+        if len(members) >= 2:
+            return '%s ↔ %s' % (members[0], members[1])
+        return members[0] if members else '私信'
     return str(room.get('name') or '未命名群组')
 
 
@@ -135,28 +146,36 @@ def _last_message_meta(room_id):
         'last_message_at': created_at,
         'last_message_user': str(doc.get('user', '')),
         'last_message_preview': preview,
+        'has_messages': True,
     }
 
 
-def serialize_room(room, viewer, include_members=False):
+def serialize_room(room, viewer, include_members=False, include_message_count=False):
     rid = room.get('id') or PUBLIC_ROOM_ID
     rtype = room.get('type') or ('public' if rid == PUBLIC_ROOM_ID else 'group')
     members = list(room.get('members') or [])
     admins = list(room.get('admins') or [])
     owner = room.get('owner')
+    viewer_is_member = (rtype == 'public') or (viewer in members)
+    viewer_is_site_admin = is_site_admin(viewer)
+
     if rtype == 'public':
-        role = 'member'
+        role = 'site_admin' if viewer_is_site_admin else 'member'
         member_count = len(state.usernames)
     elif rtype == 'dm':
-        role = 'member'
+        role = 'member' if viewer_is_member else ('site_admin' if viewer_is_site_admin else 'guest')
         member_count = len(members)
     else:
         if owner == viewer:
             role = 'owner'
         elif viewer in admins:
             role = 'admin'
-        else:
+        elif viewer in members:
             role = 'member'
+        elif viewer_is_site_admin:
+            role = 'site_admin'
+        else:
+            role = 'guest'
         member_count = len(members)
 
     meta = _last_message_meta(rid) or {
@@ -164,6 +183,7 @@ def serialize_room(room, viewer, include_members=False):
         'last_message_at': float(room.get('created_at') or 0),
         'last_message_user': '',
         'last_message_preview': '',
+        'has_messages': False,
     }
     data = {
         'id': rid,
@@ -174,14 +194,25 @@ def serialize_room(room, viewer, include_members=False):
         'member_count': member_count,
         'role': role,
         'is_public': rtype == 'public',
+        'is_member': viewer_is_member,
+        'admin_view': bool(rtype != 'public' and not viewer_is_member and viewer_is_site_admin),
         'created_at': float(room.get('created_at') or 0),
     }
     data.update(meta)
+    if include_message_count and state.database is not None:
+        data['message_count'] = state.database.count_documents({'$and': [
+            {'user': {'$exists': True, '$ne': ''}},
+            room_message_query(rid),
+        ]})
     if rtype == 'dm':
-        others = [m for m in members if m != viewer]
-        peer = others[0] if others else viewer
-        data['peer'] = peer
-        data['peer_color'] = users.get_user_color(peer)
+        if viewer in members:
+            others = [m for m in members if m != viewer]
+            peer = others[0] if others else viewer
+            data['peer'] = peer
+            data['peer_color'] = users.get_user_color(peer)
+        else:
+            data['peer'] = room_display_name(room, viewer)
+            data['peer_color'] = users.get_user_color(members[0]) if members else '#808080'
     if include_members:
         online_set = {entry['username'] for entry in state.loginings}
         member_items = []
@@ -200,18 +231,33 @@ def serialize_room(room, viewer, include_members=False):
 
 
 def list_user_rooms(username):
-    """返回当前用户可见的全部会话：公屏固定首位，其后为群组和私信。"""
+    """返回当前用户可见的全部会话：公屏固定首位，其后为群组和私信。
+
+    站点管理员可见系统内的全部群组与全部私信。
+    """
     rooms = [serialize_room(get_room(PUBLIC_ROOM_ID), username)]
     col = _groups_collection()
     if col is None:
         return rooms
-    docs = list(col.find({'members': username}))
+    query = {} if is_site_admin(username) else {'members': username}
+    docs = list(col.find(query))
     serialized = [serialize_room(doc, username) for doc in docs]
     groups_list = [r for r in serialized if r['type'] == 'group']
     dms_list = [r for r in serialized if r['type'] == 'dm']
     groups_list.sort(key=lambda r: (r['last_message_at'], r['created_at']), reverse=True)
     dms_list.sort(key=lambda r: (r['last_message_at'], r['created_at']), reverse=True)
     return rooms + groups_list + dms_list
+
+
+def list_all_rooms_admin(viewer):
+    """供管理面板展示全部群组与私信（含消息数统计）。"""
+    col = _groups_collection()
+    if col is None:
+        return []
+    docs = list(col.find({}))
+    items = [serialize_room(doc, viewer, include_message_count=True) for doc in docs]
+    items.sort(key=lambda r: (r['last_message_at'], r['created_at']), reverse=True)
+    return items
 
 
 def _dedupe_valid_users(raw_members, extra_include=None):
@@ -291,7 +337,7 @@ def add_members(room_id, actor, new_members):
         return None, err, 403 if room_id != PUBLIC_ROOM_ID else 400
     if room.get('type') != 'group':
         return None, '仅群组支持添加成员', 400
-    if not is_group_admin(room, actor):
+    if not is_group_admin(room, actor) and not is_site_admin(actor):
         return None, '只有群主或群管理员可以邀请成员', 403
     current = list(room.get('members') or [])
     valid = set(state.usernames)
@@ -326,7 +372,7 @@ def remove_member(room_id, actor, target):
         return None, '不能移出群主', 403
     if target == actor:
         return None, '请使用退出群组功能', 400
-    if not is_group_owner(room, actor):
+    if not is_group_owner(room, actor) and not is_site_admin(actor):
         if not is_group_admin(room, actor):
             return None, '没有移出成员的权限', 403
         if target in admins:
@@ -350,6 +396,8 @@ def leave_group(room_id, username):
         return False, err, 403
     if room.get('type') != 'group':
         return False, '仅群组支持退出', 400
+    if username not in (room.get('members') or []):
+        return False, '您不在该群组中', 400
     if is_group_owner(room, username):
         return False, '群主不能直接退出群组，请先转让群主或解散群组', 400
     new_members = [m for m in (room.get('members') or []) if m != username]
@@ -369,7 +417,7 @@ def set_group_admin(room_id, actor, target, make_admin):
         return None, err, 403
     if room.get('type') != 'group':
         return None, '仅群组支持设置管理员', 400
-    if not is_group_owner(room, actor):
+    if not is_group_owner(room, actor) and not is_site_admin(actor):
         return None, '只有群主可以设定群组内管理员', 403
     target = str(target or '').strip()
     members = list(room.get('members') or [])
@@ -405,14 +453,14 @@ def transfer_group(room_id, actor, new_owner):
         return None, err, 403
     if room.get('type') != 'group':
         return None, '仅群组支持转让', 400
-    if not is_group_owner(room, actor):
+    if not is_group_owner(room, actor) and not is_site_admin(actor):
         return None, '只有群主可以转让群组', 403
     new_owner = str(new_owner or '').strip()
     members = list(room.get('members') or [])
     if new_owner not in members:
         return None, '目标用户不在群组中', 404
-    if new_owner == actor:
-        return None, '不能转让给自己', 400
+    if new_owner == room.get('owner'):
+        return None, '该用户已经是群主', 400
     admins = [a for a in (room.get('admins') or []) if a != new_owner]
     _groups_collection().update_one(
         {'id': room['id']},
@@ -431,7 +479,7 @@ def rename_group(room_id, actor, new_name):
         return None, err, 403
     if room.get('type') != 'group':
         return None, '仅群组支持修改名称', 400
-    if not is_group_admin(room, actor):
+    if not is_group_admin(room, actor) and not is_site_admin(actor):
         return None, '只有群主或群管理员可以修改群名称', 403
     new_name = str(new_name or '').strip()
     if not new_name:
@@ -451,7 +499,7 @@ def dissolve_group(room_id, actor):
         return False, err, 403
     if room.get('type') != 'group':
         return False, '仅群组支持解散', 400
-    if not is_group_owner(room, actor):
+    if not is_group_owner(room, actor) and not is_site_admin(actor):
         return False, '只有群主可以解散群组', 403
     _groups_collection().delete_one({'id': room['id']})
     return True, None, 200
