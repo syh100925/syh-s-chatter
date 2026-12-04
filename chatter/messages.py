@@ -1,4 +1,5 @@
 """消息读写、系统消息、禁言、会话文件浏览与消息转发。"""
+import re
 import time
 import uuid
 from datetime import datetime
@@ -290,26 +291,87 @@ def find_message(message_id):
     return None
 
 
-def get_room_files(room_id, file_type=None, search=None):
-    """返回指定会话内发送的所有未撤回文件/图片/音频消息（按时间倒序）。"""
+DEFAULT_FILES_LIMIT = 40
+MAX_FILES_LIMIT = 200
+
+
+def _room_files_query(room_id, file_type=None, search=None):
     rid = groups.normalize_room_id(room_id)
-    query = _with_filter(_room_user_query(rid), {'recalled': {'$ne': True}})
-    docs = state.database.find(query).sort([('created_at', -1), ('_id', -1)])
     wanted_type = str(file_type or 'all').strip().lower()
-    keyword = str(search or '').strip().lower()
+    clauses = [
+        _room_user_query(rid),
+        {'recalled': {'$ne': True}},
+    ]
+    if wanted_type == 'file':
+        clauses.append({'$or': [
+            {'type': 'file'},
+            {'content': {'$regex': '^::file::'}},
+            {'chat': {'$regex': '^::file::'}},
+        ]})
+    elif wanted_type == 'image':
+        clauses.append({'$or': [
+            {'type': 'image'},
+            {'content': {'$regex': '^::img::'}},
+            {'chat': {'$regex': '^::img::'}},
+        ]})
+    elif wanted_type == 'audio':
+        clauses.append({'$or': [
+            {'type': 'audio'},
+            {'content': {'$regex': '^::wav::'}},
+            {'chat': {'$regex': '^::wav::'}},
+        ]})
+    else:
+        clauses.append({'$or': [
+            {'type': {'$in': ['file', 'image', 'audio']}},
+            {'content': {'$regex': '^::(file|img|wav)::'}},
+            {'chat': {'$regex': '^::(file|img|wav)::'}},
+        ]})
+    keyword = str(search or '').strip()
+    if keyword:
+        pattern = re.escape(keyword)
+        clauses.append({'$or': [
+            {'content': {'$regex': pattern, '$options': 'i'}},
+            {'chat': {'$regex': pattern, '$options': 'i'}},
+            {'user': {'$regex': pattern, '$options': 'i'}},
+        ]})
+    return {'$and': clauses}
+
+
+def get_room_files_page(room_id, file_type=None, search=None, limit=None, offset=0):
+    """分页返回指定会话内发送的未撤回文件/图片/音频消息（Mongo 层过滤 + 跳过文本消息）。"""
+    rid = groups.normalize_room_id(room_id)
+    if limit is None:
+        limit = DEFAULT_FILES_LIMIT
+    else:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = DEFAULT_FILES_LIMIT
+    limit = max(1, min(limit, MAX_FILES_LIMIT))
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
+
+    query = _room_files_query(rid, file_type=file_type, search=search)
+    total = state.database.count_documents(query)
+    if offset >= total:
+        return [], total, False
+
+    docs = list(state.database.find(query)
+                .sort([('created_at', -1), ('_id', -1)])
+                .skip(offset).limit(limit + 1))
+    has_more = len(docs) > limit
+    if has_more:
+        docs = docs[:limit]
+
     items = []
     for index, doc in enumerate(docs):
-        msg = serialize_message(doc, index)
-        if msg['recalled']:
-            continue
-        if msg['type'] not in ('file', 'image', 'audio'):
+        msg = serialize_message(doc, offset + index)
+        if msg['recalled'] or msg['type'] not in ('file', 'image', 'audio'):
             continue
         filename = attachments.attachment_filename(doc)
         if not filename:
-            continue
-        if wanted_type not in ('', 'all') and msg['type'] != wanted_type:
-            continue
-        if keyword and keyword not in filename.lower() and keyword not in msg['user'].lower():
             continue
         items.append({
             'id': msg['id'],
@@ -325,6 +387,12 @@ def get_room_files(room_id, file_type=None, search=None):
             'file_size': msg['file_size'],
             'forwarded_from': msg.get('forwarded_from'),
         })
+    return items, total, has_more
+
+
+def get_room_files(room_id, file_type=None, search=None):
+    """兼容旧调用方：返回当前页文件列表。"""
+    items, _, _ = get_room_files_page(room_id, file_type=file_type, search=search, limit=MAX_FILES_LIMIT, offset=0)
     return items
 
 

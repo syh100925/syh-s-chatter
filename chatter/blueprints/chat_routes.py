@@ -331,12 +331,26 @@ def room_files(room_id):
     payload = auth.request_payload()
     file_type = payload.get('type') or request.args.get('type') or 'all'
     search = payload.get('q') or request.args.get('q') or ''
-    items = messages.get_room_files(room_id, file_type=file_type, search=search)
+    raw_limit = payload.get('limit')
+    if raw_limit is None:
+        raw_limit = request.args.get('limit')
+    raw_offset = payload.get('offset')
+    if raw_offset is None:
+        raw_offset = request.args.get('offset', 0)
+    try:
+        offset_int = max(0, int(raw_offset or 0))
+    except (TypeError, ValueError):
+        offset_int = 0
+    items, total, has_more = messages.get_room_files_page(
+        room_id, file_type=file_type, search=search, limit=raw_limit, offset=offset_int
+    )
     return jsonify({
         'ok': True,
         'room_id': groups.normalize_room_id(room_id),
         'files': items,
-        'total': len(items),
+        'total': total,
+        'has_more': has_more,
+        'next_offset': offset_int + len(items),
     })
 
 

@@ -4805,3 +4805,80 @@
         z-index: 10000;
     }
 }
+
+/* ---- 管理员审核模式与文件列表分页 ---- */
+.audit-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+    padding: 2px 7px;
+    font-size: 0.68rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all var(--transition-speed);
+}
+.audit-mode-btn:hover,
+.audit-mode-btn.active {
+    background: var(--mention-color);
+    border-color: var(--mention-color);
+    color: #111111;
+}
+.audit-head-controls {
+    display: inline-flex;
+    gap: 4px;
+}
+.audit-mini-btn {
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+    padding: 1px 5px;
+    font-size: 0.62rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+}
+.audit-mini-btn:hover {
+    color: var(--bg-primary);
+    background: var(--fg-primary);
+    border-color: var(--fg-primary);
+}
+.room-badge {
+    font-size: 0.6rem;
+    padding: 0 4px;
+    border: 1px solid var(--border-color);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+}
+.room-badge.audit-pending {
+    border-color: var(--mention-color);
+    color: var(--mention-color);
+}
+.room-badge.audit-global {
+    border-color: var(--link-color);
+    color: var(--link-color);
+}
+.audit-divider {
+    font-size: 0.62rem;
+    color: var(--fg-muted);
+    padding: 6px 4px 2px;
+    border-top: 1px dashed var(--border-color);
+    margin-top: 4px;
+}
+.room-item-time {
+    font-size: 0.62rem;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+}
+.room-files-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.74rem;
+    color: var(--fg-muted);
+}
