@@ -43,3 +43,4 @@ def init_database(settings=None):
     state.database = state.db['values']
     state.mutes = state.db['mutes']
     state.traffic = state.db['traffic']
+    state.groups = state.db['groups']

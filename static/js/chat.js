@@ -992,6 +992,27 @@ function loadHtml2Canvas() {
             let pendingReply = null;
             let knownMessageIds = null;
             let mentionAudioContext = null;
+            let currentRoomId = 'public';
+            let roomsList = [];
+            let roomsMap = new Map();
+            let onlineUserSet = new Set();
+            const roomSeenStorageKey = 'chatter_room_seen_' + currentUser;
+            let roomLastSeen = {};
+            try { roomLastSeen = JSON.parse(localStorage.getItem(roomSeenStorageKey) || '{}') || {}; } catch (_) { roomLastSeen = {}; }
+            function saveRoomLastSeen() {
+                try { localStorage.setItem(roomSeenStorageKey, JSON.stringify(roomLastSeen)); } catch (_) {}
+            }
+            function markRoomSeen(roomId, ts) {
+                if (!roomId) return;
+                const prev = Number(roomLastSeen[roomId] || 0);
+                const next = Math.max(prev, Number(ts || 0), Date.now() / 1000);
+                roomLastSeen[roomId] = next;
+                saveRoomLastSeen();
+            }
+            function isCurrentGroupAdmin() {
+                const room = roomsMap.get(currentRoomId);
+                return Boolean(room && room.type === 'group' && (room.role === 'owner' || room.role === 'admin'));
+            }
 
             function unlockMentionAudio() {
                 if (!mentionAudioContext) {
@@ -1277,7 +1298,7 @@ function loadHtml2Canvas() {
                 $.ajax({
                     url: u('/chatts-new?update=') + encodeURIComponent(upd),
                     type: 'POST',
-                    data: { upload_value: text, username: currentUser, update: upd, reply_to: pendingReply ? pendingReply.id : '' },
+                    data: { upload_value: text, username: currentUser, update: upd, reply_to: pendingReply ? pendingReply.id : '', room_id: currentRoomId },
                     success: function(body, status, xhr) {
                         upd = body.update || upd;
                         const ms = Math.round(performance.now() - t0);
@@ -1357,6 +1378,7 @@ function loadHtml2Canvas() {
                         fd.append('username', currentUser);
                         fd.append('update', upd);
                         fd.append('reply_to', replyId);
+                        fd.append('room_id', currentRoomId);
                         $.ajax({
                             url: u('/chatts_file?update=') + encodeURIComponent(upd),
                             type: 'POST', data: fd, processData: false, contentType: false,
@@ -1457,9 +1479,31 @@ function loadHtml2Canvas() {
                 document.addEventListener('keydown', function (e) {
                     if (e.key === 'Escape') setRail(false);
                 });
-                // 视口拉宽到常驻两栏时，清掉抽屉状态，免得下次变窄时残留打开
+                // 视口拉宽到常驻三栏时，清掉抽屉状态，免得下次变窄时残留打开
                 window.addEventListener('resize', function () {
                     if (window.innerWidth > 1180) setRail(false);
+                });
+            }
+            const roomRailToggle = document.getElementById('roomRailToggle');
+            const setLeftRail = function (open) {
+                if (!appShell) return;
+                appShell.classList.toggle('left-rail-open', open);
+                if (open) appShell.classList.remove('rail-open');
+                if (roomRailToggle) roomRailToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            };
+            if (roomRailToggle && appShell) {
+                roomRailToggle.addEventListener('click', function () {
+                    setLeftRail(!appShell.classList.contains('left-rail-open'));
+                });
+                appShell.addEventListener('click', function (e) {
+                    if (!appShell.classList.contains('left-rail-open')) return;
+                    if (e.target === appShell) setLeftRail(false);
+                });
+                document.addEventListener('keydown', function (e) {
+                    if (e.key === 'Escape') setLeftRail(false);
+                });
+                window.addEventListener('resize', function () {
+                    if (window.innerWidth > 1180) setLeftRail(false);
                 });
             }
 
@@ -2079,13 +2123,15 @@ function loadHtml2Canvas() {
                     }
                     return;
                 }
+                const reqRoomId = currentRoomId;
                 loadMoreInFlight = true;
                 $.ajax({
-                    url: 'chattss',
+                    url: u('/chattss'),
                     type: 'POST',
-                    data: { username: currentUser, update: upd, limit: PAGE_LIMIT, before: payload.messages[0].id },
+                    data: { username: currentUser, update: upd, limit: PAGE_LIMIT, before: payload.messages[0].id, room_id: reqRoomId },
                     dataType: 'json',
                     success: function(body) {
+                        if (reqRoomId !== currentRoomId) return;
                         const page = normalizePayload(body);
                         if (!page || !Array.isArray(page.messages)) return;
                         const seen = new Set(payload.messages.map(m => m.id));
@@ -2186,6 +2232,14 @@ function loadHtml2Canvas() {
                     }
                     const bubble = document.createElement('div');
                     bubble.className = 'message-bubble';
+                    if (!message.recalled && message.forwarded_from) {
+                        const fwd = document.createElement('div');
+                        fwd.className = 'forwarded-tag';
+                        const fromRoom = message.forwarded_from.room_name || '会话';
+                        const fromUser = message.forwarded_from.user || '';
+                        fwd.textContent = '转发自 ' + fromRoom + (fromUser ? ' · ' + fromUser : '');
+                        bubble.appendChild(fwd);
+                    }
                     if (message.recalled) {
                         bubble.classList.add('recalled-bubble');
                         bubble.textContent = '消息已撤回';
@@ -2247,6 +2301,7 @@ function loadHtml2Canvas() {
             // 发送成功后实时回显到聊天列表（无需等下一次轮询）
             function echoSentMessage(message) {
                 if (!message || !message.id) return;
+                if (message.room_id && message.room_id !== currentRoomId) return;
                 const existing = last_result && (last_result.messages || []).some(m => m.id === message.id);
                 if (existing) return;
                 messageCache.set(message.id, message);
@@ -2259,7 +2314,8 @@ function loadHtml2Canvas() {
             // ---- 更新函数：JSON 协议，保留旧四行响应的兼容解析 ----
             function update() {
                 if (!sessionValid) return;
-                const data = { username: currentUser, update: upd };
+                const reqRoomId = currentRoomId;
+                const data = { username: currentUser, update: upd, room_id: reqRoomId };
                 if (pollingIncremental) {
                     const list = last_result && last_result.messages;
                     // after 为严格之后：锚点前移一位，让返回的重叠恰好覆盖 POLL_OVERLAP 条
@@ -2274,11 +2330,13 @@ function loadHtml2Canvas() {
                     }
                 }
                 $.ajax({
-                    url: 'chattss',
+                    url: u('/chattss'),
                     type: 'POST',
                     data: data,
                     dataType: 'json',
                     success: function(body) {
+                        if (reqRoomId !== currentRoomId) return;
+                        if (body && body.room_id && body.room_id !== currentRoomId) return;
                         const payload = normalizePayload(body);
                         if (!payload) { showSessionAlert(); return; }
                         if (payload.server_time) clockOffset = payload.server_time * 1000 - Date.now();
@@ -2304,9 +2362,20 @@ function loadHtml2Canvas() {
                             lastMessageSignature = signature;
                             renderMessages(merged);
                         }
+                        const latest = merged.messages && merged.messages.length ? merged.messages[merged.messages.length - 1] : null;
+                        markRoomSeen(reqRoomId, latest ? latest.timestamp : 0);
                     },
                     error: function(xhr) {
-                        if (xhr.status === 401 || xhr.status === 403) showSessionAlert();
+                        if (xhr.status === 401) {
+                            showSessionAlert();
+                        } else if (xhr.status === 403) {
+                            if (currentRoomId !== 'public') {
+                                switchRoom('public');
+                                fetchRooms();
+                            } else {
+                                showSessionAlert();
+                            }
+                        }
                     }
                 });
 
@@ -2324,12 +2393,15 @@ function loadHtml2Canvas() {
                 xhr2.open('post', 'get_online', true);
                 xhr2.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
                 xhr2.send('username=' + currentUser + '&update=' + upd);
+                if (typeof fetchRooms === 'function') fetchRooms();
             }
 
             function updateOnlineTags(str) {
                 let c = document.getElementById('userTags');
                 if (!c) return;
                 let users = str.split(',').filter(u => u.trim() !== '');
+                onlineUserSet = new Set(users);
+                if (typeof renderRoomRail === 'function') renderRoomRail();
                 if (users.length === 0 || (users.length === 1 && users[0] === currentUser)) {
                     c.innerHTML = '<span class="alone-message">只有你在线</span>';
                     return;
@@ -2436,7 +2508,7 @@ function loadHtml2Canvas() {
                 hideActionMenus();
                 const menu = document.getElementById('messageMenu');
                 const recallButton = menu.querySelector('[data-action="recall"]');
-                recallButton.style.display = can('message.recall.any') || message.user === currentUser ? 'block' : 'none';
+                recallButton.style.display = can('message.recall.any') || isCurrentGroupAdmin() || message.user === currentUser ? 'block' : 'none';
                 const copyLinkButton = menu.querySelector('[data-action="copy-link"]');
                 copyLinkButton.style.display = ['file', 'image', 'audio'].includes(message.type) ? 'block' : 'none';
                 // 插件菜单项：markdown 插件提供「显示原文/显示Markdown」切换
@@ -2483,6 +2555,10 @@ function loadHtml2Canvas() {
                 if (action === 'reply') {
                     setReplyTarget(contextMessage);
                     hideActionMenus();
+                } else if (action === 'forward') {
+                    const targetMsg = contextMessage;
+                    hideActionMenus();
+                    openForwardWindow(targetMsg);
                 } else if (action === 'copy') {
                     copyMessage(contextMessage);
                     hideActionMenus();
@@ -2505,7 +2581,9 @@ function loadHtml2Canvas() {
                 const username = contextUser;
                 if (!username) return;
                 hideActionMenus();
-                if (action === 'mention') {
+                if (action === 'dm') {
+                    openOrStartDm(username);
+                } else if (action === 'mention') {
                     appendMention(username);
                 } else if (action === 'mute') {
                     const answer = window.prompt('禁言时长（1-86400 秒）', '60');
@@ -2803,15 +2881,19 @@ function loadHtml2Canvas() {
                     fd.append('username', currentUser);
                     fd.append('update', upd);
                     fd.append('reply_to', pendingReply ? pendingReply.id : '');
+                    fd.append('room_id', currentRoomId);
                     $.ajax({
                         url: u('/chatts_file?update=') + encodeURIComponent(upd),
                         type: 'POST',
                         data: fd,
                         processData: false,
                         contentType: false,
-                        success: function(body) { upd = body.update || upd;
+                        success: function(body) {
+                            upd = body.update || upd;
+                            if (body && body.message) echoSentMessage(body.message);
                             clearReply();
-                            document.body.removeChild(w); },
+                            closeDraggableWindow(w, 'textfile-send');
+                        },
                         error: function(xhr) { handleAjaxError(xhr, '发送失败'); }
                     });
                 });
@@ -2868,6 +2950,741 @@ function loadHtml2Canvas() {
                     });
             }
 
+
+            // ================================================================
+            //  10b. 群组 / 私信 / 群文件浏览 / 文件转发
+            // ================================================================
+            function updateRoomHeader() {
+                const room = roomsMap.get(currentRoomId) || { id: 'public', type: 'public', name: '公屏' };
+                const titleEl = document.getElementById('activeRoomTitle');
+                const subEl = document.getElementById('activeRoomSubtitle');
+                const statusEl = document.getElementById('roomStatusLine');
+                const filesLabelEl = document.getElementById('roomFilesBtnLabel');
+                const manageBtn = document.getElementById('groupManageBtn');
+                const siteTitle = (window.CHAT_CONFIG && window.CHAT_CONFIG.site_title) || '';
+
+                if (room.type === 'dm') {
+                    const peer = room.peer || room.name;
+                    if (titleEl) titleEl.textContent = peer;
+                    if (subEl) subEl.textContent = onlineUserSet.has(peer) ? '私信 · 在线' : '私信';
+                    if (statusEl) statusEl.innerHTML = '[私信 · ' + escapeHtml(peer) + ']: <span>私密会话</span>';
+                    if (filesLabelEl) filesLabelEl.textContent = '文件';
+                    if (manageBtn) manageBtn.style.display = 'none';
+                } else if (room.type === 'group') {
+                    const roleText = room.role === 'owner' ? '群主' : (room.role === 'admin' ? '管理员' : '成员');
+                    if (titleEl) titleEl.textContent = room.name;
+                    if (subEl) subEl.textContent = (room.member_count || 0) + ' 人 · ' + roleText;
+                    if (statusEl) statusEl.innerHTML = '[群组 · ' + escapeHtml(room.name) + ']: <span>' + (room.member_count || 0) + ' 位成员</span>';
+                    if (filesLabelEl) filesLabelEl.textContent = '群文件';
+                    if (manageBtn) manageBtn.style.display = 'inline-flex';
+                } else {
+                    if (titleEl) titleEl.textContent = '公屏';
+                    if (subEl) subEl.textContent = siteTitle;
+                    if (statusEl) statusEl.innerHTML = '[公屏]: <span>IP checked ......</span>';
+                    if (filesLabelEl) filesLabelEl.textContent = '文件';
+                    if (manageBtn) manageBtn.style.display = 'none';
+                }
+            }
+
+            function renderRoomItem(room) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'room-item' + (room.id === currentRoomId ? ' active' : '');
+                btn.dataset.roomId = room.id;
+
+                const av = document.createElement('span');
+                av.className = 'room-item-avatar';
+                if (room.type === 'public') {
+                    av.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>';
+                } else if (room.type === 'dm') {
+                    const peer = room.peer || room.name || '?';
+                    av.textContent = peer.charAt(0).toUpperCase();
+                    if (room.peer_color) av.style.borderColor = room.peer_color;
+                    if (onlineUserSet.has(peer)) av.classList.add('is-online');
+                } else {
+                    av.textContent = (room.name || '群').charAt(0).toUpperCase();
+                }
+
+                const meta = document.createElement('span');
+                meta.className = 'room-item-meta';
+
+                const top = document.createElement('span');
+                top.className = 'room-item-top';
+                const nameEl = document.createElement('span');
+                nameEl.className = 'room-item-name';
+                nameEl.textContent = room.name || '未命名';
+                top.appendChild(nameEl);
+
+                if (room.type === 'group') {
+                    const cnt = document.createElement('span');
+                    cnt.className = 'room-item-count';
+                    cnt.textContent = (room.member_count || 0) + '人';
+                    top.appendChild(cnt);
+                }
+
+                const prev = document.createElement('span');
+                prev.className = 'room-item-preview';
+                if (room.last_message_preview) {
+                    const senderPrefix = room.last_message_user && room.last_message_user !== 'system'
+                        ? room.last_message_user + ': ' : '';
+                    prev.textContent = senderPrefix + room.last_message_preview;
+                } else {
+                    prev.textContent = room.type === 'dm' ? '暂无私信' : '暂无消息';
+                }
+
+                meta.append(top, prev);
+                btn.append(av, meta);
+
+                const seenTs = Number(roomLastSeen[room.id] || 0);
+                const lastTs = Number(room.last_message_at || 0);
+                if (room.id !== currentRoomId && lastTs > seenTs + 0.5 && room.last_message_user && room.last_message_user !== currentUser) {
+                    const dot = document.createElement('span');
+                    dot.className = 'room-unread-dot';
+                    dot.title = '有新消息';
+                    btn.appendChild(dot);
+                }
+
+                btn.addEventListener('click', function () {
+                    switchRoom(room.id);
+                    setLeftRail(false);
+                });
+                return btn;
+            }
+
+            function renderRoomRail() {
+                const publicSlot = document.getElementById('publicRoomSlot');
+                const groupList = document.getElementById('groupRoomList');
+                const dmList = document.getElementById('dmRoomList');
+                if (!publicSlot || !groupList || !dmList) return;
+
+                publicSlot.replaceChildren();
+                groupList.replaceChildren();
+                dmList.replaceChildren();
+
+                const list = roomsList.length ? roomsList : [{ id: 'public', type: 'public', name: '公屏', member_count: allUsers.length }];
+                const pub = list.find(r => r.type === 'public' || r.id === 'public');
+                if (pub) publicSlot.appendChild(renderRoomItem(pub));
+
+                const groupsArr = list.filter(r => r.type === 'group');
+                if (groupsArr.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'room-empty';
+                    empty.textContent = '暂无群组，点击 + 创建';
+                    groupList.appendChild(empty);
+                } else {
+                    groupsArr.forEach(r => groupList.appendChild(renderRoomItem(r)));
+                }
+
+                const dmsArr = list.filter(r => r.type === 'dm');
+                if (dmsArr.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'room-empty';
+                    empty.textContent = '暂无私信，点击 + 或右键头像发起';
+                    dmList.appendChild(empty);
+                } else {
+                    dmsArr.forEach(r => dmList.appendChild(renderRoomItem(r)));
+                }
+            }
+
+            function fetchRooms(callback) {
+                if (!sessionValid) return;
+                $.ajax({
+                    url: u('/api/rooms'),
+                    type: 'POST',
+                    data: { username: currentUser, update: upd },
+                    dataType: 'json',
+                    success: function (body) {
+                        if (!body || !body.ok || !Array.isArray(body.rooms)) return;
+                        roomsList = body.rooms;
+                        roomsMap.clear();
+                        roomsList.forEach(r => roomsMap.set(r.id, r));
+                        if (!roomsMap.has(currentRoomId)) {
+                            currentRoomId = 'public';
+                        }
+                        updateRoomHeader();
+                        renderRoomRail();
+                        if (typeof callback === 'function') callback(roomsList);
+                    }
+                });
+            }
+
+            function switchRoom(roomId) {
+                const target = roomId || 'public';
+                if (target === currentRoomId && last_result) {
+                    updateRoomHeader();
+                    renderRoomRail();
+                    return;
+                }
+                currentRoomId = target;
+                last_result = null;
+                lastMessageSignature = '';
+                pollingIncremental = false;
+                hasMore = false;
+                totalMessages = 0;
+                windowStart = 0;
+                knownMessageIds = null;
+                renderedMsgIds.clear();
+                messageCache.clear();
+                clearReply();
+                if (selectMode) clearSelected();
+                const list = document.getElementById('message-list');
+                if (list) list.replaceChildren();
+                const room = roomsMap.get(currentRoomId);
+                markRoomSeen(currentRoomId, room ? room.last_message_at : 0);
+                updateRoomHeader();
+                renderRoomRail();
+                update();
+            }
+
+            function openOrStartDm(targetUser) {
+                if (!targetUser || targetUser === currentUser) return;
+                postAction(u('/api/rooms/dm'), { target: targetUser })
+                    .then(res => {
+                        if (res && res.room) {
+                            roomsMap.set(res.room.id, res.room);
+                            fetchRooms(() => switchRoom(res.room.id));
+                        }
+                    })
+                    .catch(err => alert(err.message || '无法发起私信'));
+            }
+
+            function openCreateGroupWindow() {
+                if (openWindows['create-group']) {
+                    focusWindow(openWindows['create-group']);
+                    return;
+                }
+                const win = createDraggableWindow('创建新群组', '', false, 'create-group');
+                win.style.width = '440px';
+                const c = win.querySelector('.window-content');
+                const others = allUsers.filter(name => name && name !== currentUser);
+                let pickerHtml = others.length
+                    ? others.map(name => `<label class="picker-item"><input type="checkbox" value="${escapeHtml(name)}"><span>${escapeHtml(name)}</span></label>`).join('')
+                    : '<div class="room-empty">暂无其他注册用户（可先创建空群，后续再邀请）</div>';
+
+                c.innerHTML = `
+                    <div class="group-form">
+                        <div>
+                            <div class="group-section-label" style="margin-bottom:6px;">群组名称</div>
+                            <input type="text" class="room-input" id="newGroupName" maxlength="40" placeholder="输入群组名称...">
+                        </div>
+                        <div>
+                            <div class="group-section-label" style="margin-bottom:6px;">邀请初始成员（可选）</div>
+                            <div class="member-picker" id="newGroupMembers">${pickerHtml}</div>
+                        </div>
+                        <div style="display:flex; justify-content:flex-end; gap:8px;">
+                            <button type="button" class="room-btn" id="cancelCreateGroupBtn">取消</button>
+                            <button type="button" class="room-btn primary" id="confirmCreateGroupBtn">创建群组</button>
+                        </div>
+                    </div>`;
+
+                const nameInput = c.querySelector('#newGroupName');
+                if (nameInput) nameInput.focus();
+                c.querySelector('#cancelCreateGroupBtn').addEventListener('click', () => closeDraggableWindow(win, 'create-group'));
+                c.querySelector('#confirmCreateGroupBtn').addEventListener('click', () => {
+                    const name = (nameInput.value || '').trim();
+                    if (!name) { alert('请输入群组名称'); return; }
+                    const selected = Array.from(c.querySelectorAll('#newGroupMembers input:checked')).map(el => el.value);
+                    postAction(u('/api/rooms/group'), { name: name, members: selected })
+                        .then(res => {
+                            closeDraggableWindow(win, 'create-group');
+                            if (res && res.room) {
+                                roomsMap.set(res.room.id, res.room);
+                                fetchRooms(() => switchRoom(res.room.id));
+                            }
+                        })
+                        .catch(err => alert(err.message || '创建群组失败'));
+                });
+            }
+
+            function openStartDmWindow() {
+                if (openWindows['start-dm']) {
+                    focusWindow(openWindows['start-dm']);
+                    return;
+                }
+                const win = createDraggableWindow('发起私信', '', false, 'start-dm');
+                win.style.width = '400px';
+                const c = win.querySelector('.window-content');
+                const others = allUsers.filter(name => name && name !== currentUser);
+
+                c.innerHTML = `
+                    <div class="group-form">
+                        <input type="text" class="room-input" id="dmSearchInput" placeholder="搜索用户名...">
+                        <div class="member-picker" id="dmUserList"></div>
+                    </div>`;
+
+                const listEl = c.querySelector('#dmUserList');
+                const searchEl = c.querySelector('#dmSearchInput');
+
+                function renderUsers(keyword) {
+                    const kw = (keyword || '').trim().toLowerCase();
+                    const filtered = others.filter(name => !kw || name.toLowerCase().includes(kw));
+                    listEl.replaceChildren();
+                    if (!filtered.length) {
+                        const empty = document.createElement('div');
+                        empty.className = 'room-empty';
+                        empty.textContent = '没有匹配的用户';
+                        listEl.appendChild(empty);
+                        return;
+                    }
+                    filtered.forEach(name => {
+                        const row = document.createElement('div');
+                        row.className = 'member-row';
+                        const info = document.createElement('span');
+                        info.className = 'member-info';
+                        info.textContent = name + (onlineUserSet.has(name) ? ' · 在线' : '');
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'room-btn primary';
+                        btn.textContent = '发私信';
+                        btn.addEventListener('click', () => {
+                            closeDraggableWindow(win, 'start-dm');
+                            openOrStartDm(name);
+                        });
+                        row.append(info, btn);
+                        listEl.appendChild(row);
+                    });
+                }
+                renderUsers('');
+                searchEl.addEventListener('input', () => renderUsers(searchEl.value));
+                searchEl.focus();
+            }
+
+            function openGroupManageWindow(roomId) {
+                const rid = roomId || currentRoomId;
+                const key = 'group-manage-' + rid;
+                if (openWindows[key]) {
+                    closeDraggableWindow(openWindows[key], key);
+                }
+                const win = createDraggableWindow('群组管理', '<div class="room-empty">正在加载群信息...</div>', false, key);
+                win.style.width = '540px';
+                const c = win.querySelector('.window-content');
+
+                function loadAndRender() {
+                    postAction(u('/api/rooms/' + encodeURIComponent(rid)), {})
+                        .then(res => {
+                            const room = res.room;
+                            if (!room || room.type !== 'group') {
+                                c.innerHTML = '<div class="room-empty">该会话不是群组</div>';
+                                return;
+                            }
+                            roomsMap.set(room.id, room);
+                            updateRoomHeader();
+                            renderRoomRail();
+
+                            const isOwner = room.role === 'owner';
+                            const isAdmin = room.role === 'owner' || room.role === 'admin';
+                            const members = room.members || [];
+                            const memberNames = new Set(members.map(m => m.username));
+                            const invitable = allUsers.filter(uName => uName && !memberNames.has(uName));
+
+                            c.replaceChildren();
+                            const panel = document.createElement('div');
+                            panel.className = 'group-manage-panel';
+
+                            // 1. 群名称
+                            const nameBox = document.createElement('div');
+                            nameBox.className = 'group-section-box';
+                            nameBox.style.borderTop = 'none';
+                            nameBox.style.paddingTop = '0';
+                            nameBox.innerHTML = '<div class="group-section-label">群组名称</div>';
+                            if (isAdmin) {
+                                const row = document.createElement('div');
+                                row.className = 'group-inline-row';
+                                const inp = document.createElement('input');
+                                inp.type = 'text';
+                                inp.className = 'room-input';
+                                inp.maxLength = 40;
+                                inp.value = room.name || '';
+                                const saveBtn = document.createElement('button');
+                                saveBtn.type = 'button';
+                                saveBtn.className = 'room-btn primary';
+                                saveBtn.textContent = '保存名称';
+                                saveBtn.addEventListener('click', () => {
+                                    const nextName = inp.value.trim();
+                                    if (!nextName) { alert('群名不能为空'); return; }
+                                    postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/rename'), { name: nextName })
+                                        .then(() => { fetchRooms(); loadAndRender(); update(); })
+                                        .catch(err => alert(err.message));
+                                });
+                                row.append(inp, saveBtn);
+                                nameBox.appendChild(row);
+                            } else {
+                                const val = document.createElement('div');
+                                val.textContent = room.name;
+                                nameBox.appendChild(val);
+                            }
+                            panel.appendChild(nameBox);
+
+                            // 2. 成员列表 & 管理员/转让操作
+                            const memBox = document.createElement('div');
+                            memBox.className = 'group-section-box';
+                            memBox.innerHTML = '<div class="group-section-label">群成员（' + members.length + ' 人）</div>';
+                            const memList = document.createElement('div');
+                            memList.className = 'member-picker';
+                            memList.style.maxHeight = '260px';
+
+                            members.forEach(m => {
+                                const row = document.createElement('div');
+                                row.className = 'member-row';
+
+                                const info = document.createElement('div');
+                                info.className = 'member-info';
+                                const nameSpan = document.createElement('span');
+                                nameSpan.textContent = m.username + (m.username === currentUser ? ' (我)' : '');
+                                nameSpan.style.color = m.color || 'var(--fg-primary)';
+                                info.appendChild(nameSpan);
+
+                                const badge = document.createElement('span');
+                                badge.className = 'role-badge ' + m.role;
+                                badge.textContent = m.role === 'owner' ? '群主' : (m.role === 'admin' ? '管理员' : '成员');
+                                info.appendChild(badge);
+
+                                const actions = document.createElement('div');
+                                actions.className = 'member-actions';
+
+                                if (m.username !== currentUser) {
+                                    const dmBtn = document.createElement('button');
+                                    dmBtn.type = 'button';
+                                    dmBtn.className = 'room-btn';
+                                    dmBtn.textContent = '私信';
+                                    dmBtn.addEventListener('click', () => {
+                                        closeDraggableWindow(win, key);
+                                        openOrStartDm(m.username);
+                                    });
+                                    actions.appendChild(dmBtn);
+                                }
+
+                                if (isOwner && m.username !== currentUser) {
+                                    const adminBtn = document.createElement('button');
+                                    adminBtn.type = 'button';
+                                    adminBtn.className = 'room-btn';
+                                    const willPromote = m.role !== 'admin';
+                                    adminBtn.textContent = willPromote ? '设为管理员' : '取消管理员';
+                                    adminBtn.addEventListener('click', () => {
+                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/admins'), {
+                                            target: m.username,
+                                            is_admin: willPromote
+                                        }).then(() => { fetchRooms(); loadAndRender(); update(); })
+                                          .catch(err => alert(err.message));
+                                    });
+                                    actions.appendChild(adminBtn);
+
+                                    const transferBtn = document.createElement('button');
+                                    transferBtn.type = 'button';
+                                    transferBtn.className = 'room-btn';
+                                    transferBtn.textContent = '转让群主';
+                                    transferBtn.addEventListener('click', () => {
+                                        openActionDialog('转让群主', '确定将群组「' + room.name + '」的群主转让给 ' + m.username + ' 吗？转让后您将变为普通成员。', () => {
+                                            postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/transfer'), { target: m.username })
+                                                .then(() => { fetchRooms(); loadAndRender(); update(); })
+                                                .catch(err => alert(err.message));
+                                        });
+                                    });
+                                    actions.appendChild(transferBtn);
+                                }
+
+                                const canRemove = (isOwner && m.username !== currentUser) ||
+                                                  (isAdmin && !isOwner && m.role === 'member');
+                                if (canRemove) {
+                                    const kickBtn = document.createElement('button');
+                                    kickBtn.type = 'button';
+                                    kickBtn.className = 'room-btn danger';
+                                    kickBtn.textContent = '移出';
+                                    kickBtn.addEventListener('click', () => {
+                                        openActionDialog('移出成员', '确认将 ' + m.username + ' 移出群组吗？', () => {
+                                            postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/members/remove'), { target: m.username })
+                                                .then(() => { fetchRooms(); loadAndRender(); update(); })
+                                                .catch(err => alert(err.message));
+                                        });
+                                    });
+                                    actions.appendChild(kickBtn);
+                                }
+
+                                row.append(info, actions);
+                                memList.appendChild(row);
+                            });
+                            memBox.appendChild(memList);
+                            panel.appendChild(memBox);
+
+                            // 3. 邀请新成员（群主/管理员）
+                            if (isAdmin) {
+                                const invBox = document.createElement('div');
+                                invBox.className = 'group-section-box';
+                                invBox.innerHTML = '<div class="group-section-label">邀请新成员</div>';
+                                if (invitable.length) {
+                                    const pick = document.createElement('div');
+                                    pick.className = 'member-picker';
+                                    pick.style.maxHeight = '120px';
+                                    invitable.forEach(uName => {
+                                        const lb = document.createElement('label');
+                                        lb.className = 'picker-item';
+                                        lb.innerHTML = `<input type="checkbox" value="${escapeHtml(uName)}"><span>${escapeHtml(uName)}</span>`;
+                                        pick.appendChild(lb);
+                                    });
+                                    const invBtn = document.createElement('button');
+                                    invBtn.type = 'button';
+                                    invBtn.className = 'room-btn primary';
+                                    invBtn.textContent = '邀请所选成员';
+                                    invBtn.addEventListener('click', () => {
+                                        const chosen = Array.from(pick.querySelectorAll('input:checked')).map(el => el.value);
+                                        if (!chosen.length) { alert('请至少选择一名用户'); return; }
+                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/members/add'), { members: chosen })
+                                            .then(() => { fetchRooms(); loadAndRender(); update(); })
+                                            .catch(err => alert(err.message));
+                                    });
+                                    invBox.append(pick, invBtn);
+                                } else {
+                                    const empty = document.createElement('div');
+                                    empty.className = 'room-empty';
+                                    empty.textContent = '所有注册用户均已在群内';
+                                    invBox.appendChild(empty);
+                                }
+                                panel.appendChild(invBox);
+                            }
+
+                            // 4. 退出或解散群组
+                            const footer = document.createElement('div');
+                            footer.className = 'group-section-box';
+                            footer.style.flexDirection = 'row';
+                            footer.style.justifyContent = 'flex-end';
+                            if (isOwner) {
+                                const dissolveBtn = document.createElement('button');
+                                dissolveBtn.type = 'button';
+                                dissolveBtn.className = 'room-btn danger';
+                                dissolveBtn.textContent = '解散群组';
+                                dissolveBtn.addEventListener('click', () => {
+                                    openActionDialog('解散群组', '确认解散群组「' + room.name + '」吗？此操作不可恢复。', () => {
+                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/dissolve'), {})
+                                            .then(() => {
+                                                closeDraggableWindow(win, key);
+                                                fetchRooms(() => switchRoom('public'));
+                                            })
+                                            .catch(err => alert(err.message));
+                                    });
+                                });
+                                footer.appendChild(dissolveBtn);
+                            } else {
+                                const leaveBtn = document.createElement('button');
+                                leaveBtn.type = 'button';
+                                leaveBtn.className = 'room-btn danger';
+                                leaveBtn.textContent = '退出群组';
+                                leaveBtn.addEventListener('click', () => {
+                                    openActionDialog('退出群组', '确认退出群组「' + room.name + '」吗？', () => {
+                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/leave'), {})
+                                            .then(() => {
+                                                closeDraggableWindow(win, key);
+                                                fetchRooms(() => switchRoom('public'));
+                                            })
+                                            .catch(err => alert(err.message));
+                                    });
+                                });
+                                footer.appendChild(leaveBtn);
+                            }
+                            panel.appendChild(footer);
+                            c.appendChild(panel);
+                        })
+                        .catch(err => {
+                            c.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
+                        });
+                }
+                loadAndRender();
+            }
+
+            function openForwardWindow(item) {
+                if (!item || !item.id) return;
+                const key = 'forward-modal';
+                if (openWindows[key]) {
+                    closeDraggableWindow(openWindows[key], key);
+                }
+                const win = createDraggableWindow('转发消息 / 文件', '', false, key);
+                win.style.width = '440px';
+                const c = win.querySelector('.window-content');
+
+                let previewText = '';
+                if (item.filename) {
+                    previewText = '[文件] ' + item.filename;
+                } else if (item.type === 'image') {
+                    previewText = '[图片] ' + attachmentName(item);
+                } else if (item.type === 'audio') {
+                    previewText = '[音频] ' + attachmentName(item);
+                } else if (item.type === 'file') {
+                    previewText = '[文件] ' + attachmentName(item);
+                } else {
+                    previewText = messageSummary(item);
+                }
+
+                const targets = roomsList.length ? roomsList : [{ id: 'public', type: 'public', name: '公屏' }];
+                c.innerHTML = `
+                    <div class="forward-panel">
+                        <div class="forward-preview-box">${escapeHtml(previewText)}</div>
+                        <div class="group-section-label">选择转发目标会话（可多选）</div>
+                        <div class="forward-target-list" id="forwardTargets"></div>
+                        <div style="display:flex; justify-content:flex-end; gap:8px;">
+                            <button type="button" class="room-btn" id="cancelForwardBtn">取消</button>
+                            <button type="button" class="room-btn primary" id="confirmForwardBtn">确认转发</button>
+                        </div>
+                    </div>`;
+
+                const listEl = c.querySelector('#forwardTargets');
+                targets.forEach(room => {
+                    const lb = document.createElement('label');
+                    lb.className = 'picker-item';
+                    const typeTag = room.type === 'public' ? '公屏' : (room.type === 'dm' ? '私信' : '群组');
+                    lb.innerHTML = `<input type="checkbox" value="${escapeHtml(room.id)}"><span>[${typeTag}] ${escapeHtml(room.name)}</span>`;
+                    listEl.appendChild(lb);
+                });
+
+                c.querySelector('#cancelForwardBtn').addEventListener('click', () => closeDraggableWindow(win, key));
+                c.querySelector('#confirmForwardBtn').addEventListener('click', () => {
+                    const selected = Array.from(listEl.querySelectorAll('input:checked')).map(el => el.value);
+                    if (!selected.length) { alert('请至少选择一个目标会话'); return; }
+                    postAction(u('/api/messages/forward'), {
+                        message_id: item.id,
+                        target_room_ids: selected
+                    }).then(res => {
+                        closeDraggableWindow(win, key);
+                        showHintToast('已转发到 ' + (res.count || selected.length) + ' 个会话');
+                        fetchRooms();
+                        if (selected.includes(currentRoomId)) update();
+                    }).catch(err => alert(err.message || '转发失败'));
+                });
+            }
+
+            function openRoomFilesWindow(roomId) {
+                const rid = roomId || currentRoomId;
+                const room = roomsMap.get(rid) || { id: rid, name: rid === 'public' ? '公屏' : '当前会话', type: rid === 'public' ? 'public' : 'group' };
+                const key = 'room-files-' + rid;
+                if (openWindows[key]) {
+                    closeDraggableWindow(openWindows[key], key);
+                }
+                const titlePrefix = room.type === 'group' ? '群文件' : '会话文件';
+                const win = createDraggableWindow(titlePrefix + ' · ' + (room.name || '公屏'), '', false, key);
+                win.style.width = '640px';
+                const c = win.querySelector('.window-content');
+
+                c.innerHTML = `
+                    <div class="room-files-panel">
+                        <div class="room-files-toolbar">
+                            <div class="room-files-tabs">
+                                <button type="button" class="room-tab-btn active" data-type="all">全部</button>
+                                <button type="button" class="room-tab-btn" data-type="file">文件</button>
+                                <button type="button" class="room-tab-btn" data-type="image">图片</button>
+                                <button type="button" class="room-tab-btn" data-type="audio">音频</button>
+                            </div>
+                            <input type="text" class="room-input room-files-search" id="roomFilesSearch" placeholder="搜索文件名或发送者...">
+                        </div>
+                        <div class="room-files-list" id="roomFilesList">
+                            <div class="room-empty">正在加载文件列表...</div>
+                        </div>
+                    </div>`;
+
+                const listEl = c.querySelector('#roomFilesList');
+                const searchEl = c.querySelector('#roomFilesSearch');
+                const tabs = Array.from(c.querySelectorAll('.room-tab-btn'));
+                let activeType = 'all';
+                let cachedFiles = [];
+
+                function renderFiles() {
+                    const kw = (searchEl.value || '').trim().toLowerCase();
+                    const filtered = cachedFiles.filter(f => {
+                        if (activeType !== 'all' && f.type !== activeType) return false;
+                        if (kw && !f.filename.toLowerCase().includes(kw) && !f.user.toLowerCase().includes(kw)) return false;
+                        return true;
+                    });
+                    listEl.replaceChildren();
+                    if (!filtered.length) {
+                        const empty = document.createElement('div');
+                        empty.className = 'room-empty';
+                        empty.textContent = '当前会话暂无匹配的文件';
+                        listEl.appendChild(empty);
+                        return;
+                    }
+                    filtered.forEach(item => {
+                        const row = document.createElement('div');
+                        row.className = 'room-file-row';
+
+                        const thumb = document.createElement('div');
+                        thumb.className = 'room-file-thumb';
+                        const fileUrl = uploadUrl(item.filename);
+                        if (item.type === 'image') {
+                            const img = document.createElement('img');
+                            img.src = fileUrl;
+                            img.alt = item.filename;
+                            thumb.appendChild(img);
+                        } else {
+                            thumb.innerHTML = fileIconHtml(item.filename, item.file_hash);
+                        }
+
+                        const info = document.createElement('div');
+                        info.className = 'room-file-info';
+                        const nameEl = document.createElement('div');
+                        nameEl.className = 'room-file-name';
+                        nameEl.textContent = item.filename;
+                        nameEl.title = item.filename;
+
+                        const sub = document.createElement('div');
+                        sub.className = 'room-file-sub';
+                        const typeLabel = item.type === 'image' ? '图片' : (item.type === 'audio' ? '音频' : '文件');
+                        const sizeText = item.file_size != null ? formatBytes(item.file_size) : '';
+                        sub.textContent = [typeLabel, item.user, item.time, sizeText].filter(Boolean).join(' · ');
+                        info.append(nameEl, sub);
+
+                        const actions = document.createElement('div');
+                        actions.className = 'room-file-actions';
+
+                        const viewBtn = document.createElement('button');
+                        viewBtn.type = 'button';
+                        viewBtn.className = 'room-btn';
+                        viewBtn.textContent = '查看';
+                        viewBtn.addEventListener('click', () => openFileWindow(fileUrl, item.filename, item.file_hash));
+
+                        const dlBtn = document.createElement('button');
+                        dlBtn.type = 'button';
+                        dlBtn.className = 'room-btn';
+                        dlBtn.textContent = '下载';
+                        dlBtn.addEventListener('click', () => fileDownload(fileUrl, item.filename));
+
+                        const fwdBtn = document.createElement('button');
+                        fwdBtn.type = 'button';
+                        fwdBtn.className = 'room-btn primary';
+                        fwdBtn.textContent = '转发';
+                        fwdBtn.addEventListener('click', () => openForwardWindow(item));
+
+                        actions.append(viewBtn, dlBtn, fwdBtn);
+                        row.append(thumb, info, actions);
+                        listEl.appendChild(row);
+                    });
+                }
+
+                tabs.forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        tabs.forEach(t => t.classList.remove('active'));
+                        btn.classList.add('active');
+                        activeType = btn.dataset.type || 'all';
+                        renderFiles();
+                    });
+                });
+                searchEl.addEventListener('input', renderFiles);
+
+                postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/files'), {})
+                    .then(res => {
+                        cachedFiles = Array.isArray(res.files) ? res.files : [];
+                        renderFiles();
+                    })
+                    .catch(err => {
+                        listEl.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
+                    });
+            }
+
+            const createGroupBtn = document.getElementById('createGroupBtn');
+            if (createGroupBtn) createGroupBtn.addEventListener('click', openCreateGroupWindow);
+            const startDmBtn = document.getElementById('startDmBtn');
+            if (startDmBtn) startDmBtn.addEventListener('click', openStartDmWindow);
+            const roomFilesBtn = document.getElementById('roomFilesBtn');
+            if (roomFilesBtn) roomFilesBtn.addEventListener('click', () => openRoomFilesWindow(currentRoomId));
+            const groupManageBtn = document.getElementById('groupManageBtn');
+            if (groupManageBtn) groupManageBtn.addEventListener('click', () => openGroupManageWindow(currentRoomId));
+
             // ================================================================
             //  11. 初始化：加载消息 + 选择模式状态恢复
             // ================================================================
@@ -2890,6 +3707,9 @@ function loadHtml2Canvas() {
                 renderMessages: renderMessages,
             };
 
+            updateRoomHeader();
+            renderRoomRail();
+            fetchRooms();
             update();
             console.log('选择消息生成分享图片功能已加载');
         });

@@ -1,14 +1,21 @@
-"""聊天室 JSON API 路由。"""
+"""聊天室 JSON API 路由（含群组、私信、会话文件浏览与转发）。"""
 import os
 import time
 
 from flask import jsonify, request, send_from_directory
 
-from .. import attachments, auth, messages, permissions, plugin_manager, state
+from .. import attachments, auth, groups, messages, permissions, plugin_manager, state
 from ..state import logger
 from . import make_blueprint
 
 bp = make_blueprint('chat')
+
+
+def _requested_room_id(payload=None):
+    payload = payload if payload is not None else auth.request_payload()
+    return groups.normalize_room_id(
+        payload.get('room_id') or request.args.get('room_id')
+    )
 
 
 @bp.route('/chattss', methods=['POST'])
@@ -19,6 +26,10 @@ def chats():
     auth.touch_presence(username)
     state_value = messages.mute_state(username)
     payload = auth.request_payload()
+    room_id = _requested_room_id(payload)
+    ok, _, err = groups.can_access_room(username, room_id)
+    if not ok:
+        return auth.json_error(err or '无权访问该会话', 403)
     raw_limit = payload.get('limit')
     if raw_limit is None:
         raw_limit = request.args.get('limit')
@@ -26,12 +37,14 @@ def chats():
         limit=raw_limit,
         before_id=payload.get('before') or request.args.get('before'),
         after_id=payload.get('after') or request.args.get('after'),
+        room_id=room_id,
     )
-    payload = {
+    response_payload = {
         'ok': True,
+        'room_id': room_id,
         'messages': message_list,
         'has_more': has_more,
-        'total': messages.message_count(),
+        'total': messages.message_count(room_id=room_id),
         'current_user': username,
         'is_admin': permissions.is_admin(username),
         'permissions': permissions.expanded_permissions(username),
@@ -39,8 +52,8 @@ def chats():
         'muted_until': state_value['muted_until'],
         'server_time': time.time(),
     }
-    plugin_manager.emit('chat_data', payload=payload, username=username)
-    return jsonify(payload)
+    plugin_manager.emit('chat_data', payload=response_payload, username=username)
+    return jsonify(response_payload)
 
 
 @bp.route('/chatts_file', methods=['POST'])
@@ -52,6 +65,12 @@ def chat_file():
         messages.ensure_not_muted(username)
     except messages.MuteError as exc:
         return auth.json_error('您已被禁言', 403, muted_until=exc.muted_until)
+
+    payload = auth.request_payload()
+    room_id = _requested_room_id(payload)
+    ok, _, err = groups.can_access_room(username, room_id)
+    if not ok:
+        return auth.json_error(err or '无权在该会话发送文件', 403)
 
     uploaded = request.files.get('file')
     if not uploaded or not uploaded.filename:
@@ -76,7 +95,6 @@ def chat_file():
         message_type, prefix = 'audio', '::wav::'
     else:
         message_type, prefix = 'file', '::file::'
-    payload = auth.request_payload()
     try:
         message = messages.add_chat(
             username,
@@ -87,6 +105,7 @@ def chat_file():
             check_mute=False,
             extra={'file_hash': attachments.hash_file(file_path),
                    'file_size': os.path.getsize(file_path)},
+            room_id=room_id,
         )
     except Exception:
         try:
@@ -124,6 +143,10 @@ def chat_new():
     if not username:
         return auth.json_error('认证数据错误', 401)
     payload = auth.request_payload()
+    room_id = _requested_room_id(payload)
+    ok, _, err = groups.can_access_room(username, room_id)
+    if not ok:
+        return auth.json_error(err or '无权在该会话发消息', 403)
     value = payload.get('upload_value', '')
     if value is None:
         value = ''
@@ -134,12 +157,206 @@ def chat_new():
     try:
         message = messages.add_chat(username, value, messages.get_current_time(),
                                     reply_to=payload.get('reply_to'),
-                                    message_type=message_type)
+                                    message_type=message_type,
+                                    room_id=room_id)
     except messages.MuteError as exc:
         return auth.json_error('您已被禁言', 403, muted_until=exc.muted_until)
     if message is None:
         return auth.json_error('消息被插件拦截', 400)
     return jsonify({'ok': True, 'update': auth.request_token(), 'message': message})
+
+
+# ---------------- 群组与私信 API ----------------
+
+@bp.route('/api/rooms', methods=['GET', 'POST'])
+def list_rooms():
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    auth.touch_presence(username)
+    return jsonify({
+        'ok': True,
+        'rooms': groups.list_user_rooms(username),
+        'current_user': username,
+    })
+
+
+@bp.route('/api/rooms/group', methods=['POST'])
+def create_group_room():
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    name = payload.get('name', '')
+    members = payload.get('members')
+    if isinstance(members, str):
+        members = [m.strip() for m in members.split(',') if m.strip()]
+    room, err = groups.create_group(username, name, members=members)
+    if err:
+        return auth.json_error(err, 400)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/dm', methods=['POST'])
+def open_dm_room():
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    target = (payload.get('target') or payload.get('username') or '').strip()
+    if target == username:
+        return auth.json_error('不能给自己发私信', 400)
+    room, err = groups.get_or_create_dm(username, target)
+    if err:
+        return auth.json_error(err, 404 if '不存在' in err else 400)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>', methods=['GET', 'POST'])
+def room_detail(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    ok, room, err = groups.can_access_room(username, room_id)
+    if not ok:
+        return auth.json_error(err or '无权访问该会话', 403)
+    return jsonify({
+        'ok': True,
+        'room': groups.serialize_room(room, username, include_members=True),
+    })
+
+
+@bp.route('/api/rooms/<room_id>/members/add', methods=['POST'])
+def room_add_members(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    members = payload.get('members')
+    if members is None and payload.get('target'):
+        members = [payload.get('target')]
+    if isinstance(members, str):
+        members = [m.strip() for m in members.split(',') if m.strip()]
+    room, err, status = groups.add_members(room_id, username, members)
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>/members/remove', methods=['POST'])
+def room_remove_member(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    target = (payload.get('target') or '').strip()
+    room, err, status = groups.remove_member(room_id, username, target)
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>/leave', methods=['POST'])
+def room_leave(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    ok, err, status = groups.leave_group(room_id, username)
+    if not ok:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room_id': room_id})
+
+
+@bp.route('/api/rooms/<room_id>/admins', methods=['POST'])
+def room_set_admin(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    target = (payload.get('target') or '').strip()
+    make_admin = payload.get('is_admin', True)
+    if isinstance(make_admin, str):
+        make_admin = make_admin.strip().lower() in ('1', 'true', 'yes', 'on')
+    room, err, status = groups.set_group_admin(room_id, username, target, bool(make_admin))
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>/transfer', methods=['POST'])
+def room_transfer(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    target = (payload.get('target') or payload.get('new_owner') or '').strip()
+    room, err, status = groups.transfer_group(room_id, username, target)
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>/rename', methods=['POST'])
+def room_rename(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    name = payload.get('name', '')
+    room, err, status = groups.rename_group(room_id, username, name)
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room': room})
+
+
+@bp.route('/api/rooms/<room_id>/dissolve', methods=['POST'])
+def room_dissolve(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    ok, err, status = groups.dissolve_group(room_id, username)
+    if not ok:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'room_id': room_id})
+
+
+@bp.route('/api/rooms/<room_id>/files', methods=['GET', 'POST'])
+def room_files(room_id):
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    ok, _, err = groups.can_access_room(username, room_id)
+    if not ok:
+        return auth.json_error(err or '无权访问该会话文件', 403)
+    payload = auth.request_payload()
+    file_type = payload.get('type') or request.args.get('type') or 'all'
+    search = payload.get('q') or request.args.get('q') or ''
+    items = messages.get_room_files(room_id, file_type=file_type, search=search)
+    return jsonify({
+        'ok': True,
+        'room_id': groups.normalize_room_id(room_id),
+        'files': items,
+        'total': len(items),
+    })
+
+
+@bp.route('/api/messages/forward', methods=['POST'])
+def forward_message_route():
+    username = auth.authenticate_request()
+    if not username:
+        return auth.json_error('认证数据错误', 401)
+    payload = auth.request_payload()
+    message_id = (payload.get('message_id') or payload.get('id') or '').strip()
+    targets = payload.get('target_room_ids')
+    if targets is None and payload.get('target_room_id'):
+        targets = [payload.get('target_room_id')]
+    try:
+        created, err, status = messages.forward_message(username, message_id, targets)
+    except messages.MuteError as exc:
+        return auth.json_error('您已被禁言', 403, muted_until=exc.muted_until)
+    if err:
+        return auth.json_error(err, status)
+    return jsonify({'ok': True, 'messages': created, 'count': len(created)})
 
 
 @bp.route('/api/messages/<message_id>/recall', methods=['POST'])
@@ -155,7 +372,7 @@ def recall_message(message_id=None):
         message_id = payload.get('id') or payload.get('message_id')
     document, error_message = messages.message_for_recall(message_id, username)
     if error_message:
-        return auth.json_error(error_message, 403 if '只能' in error_message else 404)
+        return auth.json_error(error_message, 403 if ('只能' in error_message or '无权' in error_message) else 404)
     update = {'$set': {'recalled': True, 'recalled_at': time.time()}}
     if document.get('_id') is not None:
         state.database.update_one({'_id': document['_id']}, update)

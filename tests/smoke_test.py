@@ -577,7 +577,164 @@ def main():
         finally:
             state.STATIC_DIR = old_static_dir7
 
-        print('OK: 冒烟测试全部通过（15 项 + 前缀场景 A/B + 规范化场景 C/D + C++ 预览场景 E + 中文文件名场景 F + 批量上传场景 G）')
+        # ============ 场景 H：群组、私信、旧库静默兼容、群管理员、群转让、群文件浏览与转发 ============
+        old_static_dir8 = state.STATIC_DIR
+        tmp_static8 = os.path.join(tmp, 'static')
+        try:
+            state.STATIC_DIR = tmp_static8
+            app8 = create_app(data_dir=tmp)
+            client8 = app8.test_client()
+
+            # 注册 charlie 和 bob（确保有 admin, alice, bob, charlie 四个用户）
+            from chatter import users as _users
+            from werkzeug.security import generate_password_hash as _gen_hash
+            for uname, upass, ucol in (('bob', 'bob123', '#00aa88'), ('charlie', 'charlie123', '#3366ff')):
+                if uname not in state.usernames:
+                    _users.append_user(uname, _gen_hash(upass), ucol)
+
+            def _login(u, p):
+                resp = client8.post('/chatts', data={'username': u, 'password': p})
+                assert resp.status_code == 200, '%s 登录失败' % u
+                return extract_token(resp.data.decode('utf-8')), resp.data.decode('utf-8')
+
+            tok_alice, html_alice = _login('alice', 'alice123')
+            tok_bob, _ = _login('bob', 'bob123')
+            tok_charlie, _ = _login('charlie', 'charlie123')
+
+            # 前端左栏与群文件按钮结构检查
+            for marker in ('id="roomRail"', 'id="publicRoomSlot"', 'id="groupRoomList"',
+                           'id="dmRoomList"', 'id="createGroupBtn"', 'id="startDmBtn"',
+                           'id="roomFilesBtn"', 'id="groupManageBtn"', 'data-action="forward"',
+                           'data-action="dm"'):
+                assert marker in html_alice, 'chat.html 缺少元素：%s' % marker
+
+            # 1) 旧版数据库静默兼容：直插一条不含 room_id 的遗留消息，公屏应直接返回
+            legacy_id = _uuid.uuid4().hex
+            state.database.insert_one({
+                'id': legacy_id, 'chat': 'legacy-public-msg', 'content': 'legacy-public-msg',
+                'user': 'alice', 'color': '#ff0000', 'time': _messages.get_current_time(),
+                'created_at': _time.time(), 'type': 'text', 'recalled': False, 'reply_to': None,
+            })
+            r = client8.post('/chattss', json={'username': 'alice', 'update': tok_alice})
+            assert r.status_code == 200 and r.get_json()['room_id'] == 'public'
+            assert any(m['id'] == legacy_id for m in r.get_json()['messages']), '公屏应静默兼容无 room_id 的旧库消息'
+
+            # 2) 创建群组（alice 建群并拉入 bob）
+            r = client8.post('/api/rooms/group', json={
+                'username': 'alice', 'update': tok_alice,
+                'name': '研发群', 'members': ['bob'],
+            })
+            assert r.status_code == 200 and r.get_json()['ok'], '建群失败'
+            grp = r.get_json()['room']
+            gid = grp['id']
+            assert grp['owner'] == 'alice' and grp['role'] == 'owner'
+
+            # 非成员 charlie 无权读取/发言/查文件
+            assert client8.post('/chattss', json={'username': 'charlie', 'update': tok_charlie, 'room_id': gid}).status_code == 403
+            assert client8.post('/chatts-new', json={'username': 'charlie', 'update': tok_charlie, 'room_id': gid, 'upload_value': 'hi'}).status_code == 403
+            assert client8.post('/api/rooms/%s/files' % gid, json={'username': 'charlie', 'update': tok_charlie}).status_code == 403
+
+            # 群内发消息与公屏隔离
+            r = client8.post('/chatts-new', json={'username': 'alice', 'update': tok_alice, 'room_id': gid, 'upload_value': 'group-only-hello'})
+            assert r.status_code == 200 and r.get_json()['message']['room_id'] == gid
+            pub_msgs = client8.post('/chattss', json={'username': 'alice', 'update': tok_alice, 'room_id': 'public'}).get_json()['messages']
+            assert not any(m['content'] == 'group-only-hello' for m in pub_msgs), '群消息不应泄露到公屏'
+            grp_msgs = client8.post('/chattss', json={'username': 'bob', 'update': tok_bob, 'room_id': gid}).get_json()['messages']
+            assert any(m['content'] == 'group-only-hello' for m in grp_msgs), '群成员应看到群消息'
+
+            # 3) 设定群管理员：bob 非群主不可设定；alice 设 bob 为群管理员后，bob 可拉入 charlie 并撤回 charlie 消息
+            assert client8.post('/api/rooms/%s/admins' % gid, json={
+                'username': 'bob', 'update': tok_bob, 'target': 'bob', 'is_admin': True
+            }).status_code == 403
+            r = client8.post('/api/rooms/%s/admins' % gid, json={
+                'username': 'alice', 'update': tok_alice, 'target': 'bob', 'is_admin': True
+            })
+            assert r.status_code == 200 and 'bob' in r.get_json()['room']['admins'], '设定群管理员失败'
+
+            r = client8.post('/api/rooms/%s/members/add' % gid, json={
+                'username': 'bob', 'update': tok_bob, 'members': ['charlie']
+            })
+            assert r.status_code == 200, '群管理员应可邀请新成员'
+
+            r = client8.post('/chatts-new', json={
+                'username': 'charlie', 'update': tok_charlie, 'room_id': gid, 'upload_value': 'charlie msg'
+            })
+            charlie_msg_id = r.get_json()['message']['id']
+            assert client8.post('/api/messages/%s/recall' % charlie_msg_id, json={
+                'username': 'bob', 'update': tok_bob
+            }).status_code == 200, '群管理员应可撤回群内成员消息'
+
+            # 4) 转让群主：非群主不可转让；alice 转让给 bob 后，bob 成为群主且 alice 变为普通成员可退出
+            assert client8.post('/api/rooms/%s/transfer' % gid, json={
+                'username': 'bob', 'update': tok_bob, 'target': 'charlie'
+            }).status_code == 403
+            r = client8.post('/api/rooms/%s/transfer' % gid, json={
+                'username': 'alice', 'update': tok_alice, 'target': 'bob'
+            })
+            assert r.status_code == 200 and r.get_json()['room']['owner'] == 'bob', '转让群主失败'
+            assert client8.post('/api/rooms/%s/admins' % gid, json={
+                'username': 'alice', 'update': tok_alice, 'target': 'charlie', 'is_admin': True
+            }).status_code == 403, '转让后原群主不应再有设管理员权限'
+            assert client8.post('/api/rooms/%s/admins' % gid, json={
+                'username': 'bob', 'update': tok_bob, 'target': 'charlie', 'is_admin': True
+            }).status_code == 200, '新群主应可设定管理员'
+
+            # 5) 私信：alice 与 bob 互开私信返回同一会话 ID，charlie 无权访问
+            r1 = client8.post('/api/rooms/dm', json={'username': 'alice', 'update': tok_alice, 'target': 'bob'})
+            r2 = client8.post('/api/rooms/dm', json={'username': 'bob', 'update': tok_bob, 'target': 'alice'})
+            assert r1.status_code == 200 and r2.status_code == 200
+            dm_id = r1.get_json()['room']['id']
+            assert dm_id == r2.get_json()['room']['id'], '双方发起私信应命中同一会话'
+            assert client8.post('/api/rooms/dm', json={'username': 'alice', 'update': tok_alice, 'target': 'alice'}).status_code == 400
+            assert client8.post('/chattss', json={'username': 'charlie', 'update': tok_charlie, 'room_id': dm_id}).status_code == 403
+
+            # 6) 群文件浏览与转发：上传文件到群 -> 列出群文件 -> 转发到公屏和私信 -> 撤回原消息后磁盘文件仍保留
+            r_up = client8.post('/chatts_file', data={
+                'file': (_io6.BytesIO(b'group-doc-body'), '群设计方案.txt'),
+                'username': 'alice', 'update': tok_alice, 'room_id': gid,
+            }, content_type='multipart/form-data')
+            assert r_up.status_code == 200, '群内上传文件失败'
+            file_msg = r_up.get_json()['message']
+            stored_fname = file_msg['content'].split('::file::')[1]
+
+            r_img = client8.post('/chatts_file', data={
+                'file': (_io6.BytesIO(b'\x89PNG\r\n\x1a\nfake'), '架构图.png'),
+                'username': 'bob', 'update': tok_bob, 'room_id': gid,
+            }, content_type='multipart/form-data')
+            assert r_img.status_code == 200, '群内上传图片失败'
+
+            r_files = client8.post('/api/rooms/%s/files' % gid, json={'username': 'alice', 'update': tok_alice})
+            assert r_files.status_code == 200 and r_files.get_json()['total'] == 2, '群文件列表数量异常'
+            r_only_txt = client8.post('/api/rooms/%s/files' % gid, json={
+                'username': 'alice', 'update': tok_alice, 'type': 'file', 'q': '设计方案'
+            })
+            assert r_only_txt.get_json()['total'] == 1, '按类型与关键词过滤群文件失败'
+
+            # 转发到公屏与私信
+            r_fwd = client8.post('/api/messages/forward', json={
+                'username': 'alice', 'update': tok_alice,
+                'message_id': file_msg['id'],
+                'target_room_ids': ['public', dm_id],
+            })
+            assert r_fwd.status_code == 200 and r_fwd.get_json()['count'] == 2, '转发文件失败'
+            dm_files = client8.post('/api/rooms/%s/files' % dm_id, json={'username': 'bob', 'update': tok_bob}).get_json()['files']
+            assert any(f['filename'] == stored_fname and f.get('forwarded_from') for f in dm_files), '私信文件列表应包含转发来的文件'
+
+            # 撤回群内原文件消息：因为公屏与私信仍有转发引用，磁盘文件不应被删除
+            assert client8.post('/api/messages/%s/recall' % file_msg['id'], json={
+                'username': 'alice', 'update': tok_alice
+            }).status_code == 200
+            assert os.path.exists(os.path.join(tmp_static8, 'uploads', stored_fname)),                 '原消息撤回后，仍被转发消息引用的磁盘文件不应被误删'
+
+            # alice（已转让群主）现在可以退出群组
+            assert client8.post('/api/rooms/%s/leave' % gid, json={
+                'username': 'alice', 'update': tok_alice
+            }).status_code == 200, '转让群主后原群主应可退出群组'
+            assert client8.post('/chattss', json={'username': 'alice', 'update': tok_alice, 'room_id': gid}).status_code == 403
+        finally:
+            state.STATIC_DIR = old_static_dir8
+
+        print('OK: 冒烟测试全部通过（15 项 + 前缀场景 A/B + 规范化场景 C/D + C++ 预览场景 E + 中文文件名场景 F + 批量上传场景 G + 群组私信与文件转发场景 H）')
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -4215,3 +4215,593 @@
         z-index: 10000;
     }
 }
+
+/* ============================================================================
+   群组与私信三栏布局（左栏会话浏览 + 中间聊天区 + 右栏工作区）
+   ========================================================================= */
+:root {
+    --left-rail-w: 240px;
+}
+
+.app-shell {
+    grid-template-columns: var(--left-rail-w) minmax(0, 1fr) var(--rail-w);
+    max-width: calc(var(--left-rail-w) + 1000px + var(--rail-w) + 28px);
+}
+
+.room-rail {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    min-height: 0;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    padding: 12px 10px;
+    overflow: hidden;
+}
+
+.room-rail-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 8px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.room-rail-site {
+    font-size: 0.78rem;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--fg-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.room-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+}
+
+.room-section-grow {
+    flex: 1 1 0;
+    min-height: 92px;
+}
+
+.room-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px 4px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.room-section-title {
+    font-size: 0.62rem;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+}
+
+.room-add-btn {
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+    width: 22px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.78rem;
+    transition: all var(--transition-speed);
+}
+
+.room-add-btn:hover {
+    color: var(--bg-primary);
+    background: var(--fg-primary);
+    border-color: var(--fg-primary);
+}
+
+.room-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 0;
+    padding-right: 2px;
+}
+
+.room-empty {
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+    padding: 8px 6px;
+    text-align: center;
+    border: 1px dashed var(--border-color);
+    opacity: 0.8;
+}
+
+.room-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-primary);
+    padding: 7px 8px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    transition: background var(--transition-speed), border-color var(--transition-speed);
+    position: relative;
+}
+
+.room-item:hover {
+    background: var(--bg-secondary);
+    border-color: var(--border-color);
+}
+
+.room-item.active {
+    background: var(--bg-secondary);
+    border-color: var(--fg-primary);
+}
+
+.room-item-avatar {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--border-color);
+    background: var(--avatar-bg);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--fg-primary);
+    position: relative;
+}
+
+.room-item-avatar.is-online::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--online-dot-color);
+    border: 1.5px solid var(--bg-primary);
+}
+
+.room-item-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.room-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.room-item-name {
+    font-size: 0.82rem;
+    color: var(--fg-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.room-item-count {
+    font-size: 0.65rem;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+}
+
+.room-item-preview {
+    font-size: 0.68rem;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.room-unread-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--mention-color);
+    flex-shrink: 0;
+}
+
+/* ---- 聊天顶部标题与群文件/群管理按钮 ---- */
+.chat-header-left {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.room-subtitle {
+    font-size: 0.72rem;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chat-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+}
+
+.header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.header-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+    padding: 4px 10px;
+    font-size: 0.75rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    transition: all var(--transition-speed);
+    white-space: nowrap;
+}
+
+.header-action-btn:hover {
+    color: var(--bg-primary);
+    background: var(--fg-primary);
+    border-color: var(--fg-primary);
+}
+
+/* ---- 转发标记 ---- */
+.forwarded-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.7rem;
+    color: var(--fg-muted);
+    margin-bottom: 4px;
+    padding-bottom: 3px;
+    border-bottom: 1px dashed var(--border-color);
+}
+
+/* ---- 弹窗内容：群文件浏览 / 转发 / 建群 / 群管理 ---- */
+.room-files-panel,
+.forward-panel,
+.group-manage-panel,
+.group-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 0.85rem;
+}
+
+.room-files-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.room-files-tabs {
+    display: inline-flex;
+    gap: 4px;
+}
+
+.room-tab-btn {
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+    padding: 4px 10px;
+    font-size: 0.76rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    transition: all var(--transition-speed);
+}
+
+.room-tab-btn.active,
+.room-tab-btn:hover {
+    background: var(--fg-primary);
+    color: var(--bg-primary);
+    border-color: var(--fg-primary);
+}
+
+.room-input {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    color: var(--fg-primary);
+    padding: 7px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    width: 100%;
+    outline: none;
+}
+
+.room-input:focus {
+    border-color: var(--fg-primary);
+}
+
+.room-files-search {
+    flex: 1 1 180px;
+    max-width: 260px;
+}
+
+.room-files-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 400px;
+    overflow-y: auto;
+}
+
+.room-file-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+}
+
+.room-file-thumb {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+}
+
+.room-file-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.room-file-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.room-file-name {
+    color: var(--fg-primary);
+    font-size: 0.84rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.room-file-sub {
+    color: var(--fg-muted);
+    font-size: 0.72rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.room-file-actions {
+    display: inline-flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.room-btn {
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--fg-primary);
+    padding: 5px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: all var(--transition-speed);
+}
+
+.room-btn:hover {
+    background: var(--fg-primary);
+    color: var(--bg-primary);
+    border-color: var(--fg-primary);
+}
+
+.room-btn.primary {
+    border-color: var(--fg-primary);
+    background: var(--fg-primary);
+    color: var(--bg-primary);
+}
+
+.room-btn.primary:hover {
+    opacity: 0.88;
+}
+
+.room-btn.danger {
+    border-color: var(--error-color);
+    color: var(--error-color);
+}
+
+.room-btn.danger:hover {
+    background: var(--error-color);
+    color: #ffffff;
+}
+
+.member-picker,
+.forward-target-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    border: 1px solid var(--border-color);
+    padding: 8px;
+    background: var(--bg-primary);
+}
+
+.picker-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    cursor: pointer;
+    border: 1px solid transparent;
+}
+
+.picker-item:hover {
+    background: var(--bg-secondary);
+    border-color: var(--border-color);
+}
+
+.member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    flex-wrap: wrap;
+}
+
+.member-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.role-badge {
+    font-size: 0.66rem;
+    padding: 1px 6px;
+    border: 1px solid var(--border-color);
+    color: var(--fg-secondary);
+}
+
+.role-badge.owner {
+    border-color: var(--mention-color);
+    color: var(--mention-color);
+}
+
+.role-badge.admin {
+    border-color: var(--link-color);
+    color: var(--link-color);
+}
+
+.member-actions {
+    display: inline-flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.group-section-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color);
+}
+
+.group-section-label {
+    font-size: 0.74rem;
+    color: var(--fg-secondary);
+    letter-spacing: 1px;
+}
+
+.group-inline-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.forward-preview-box {
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--fg-secondary);
+    font-size: 0.8rem;
+    word-break: break-all;
+}
+
+.room-rail-toggle {
+    display: none;
+    position: fixed;
+    left: 14px;
+    bottom: 14px;
+    z-index: 10000;
+    width: 44px;
+    height: 44px;
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    color: var(--fg-primary);
+    font-size: 1.2rem;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+}
+
+@media (max-width: 1180px) {
+    :root {
+        --left-rail-w: 0px;
+    }
+    .app-shell {
+        grid-template-columns: minmax(0, 1fr);
+        max-width: 1000px;
+    }
+    .room-rail-toggle {
+        display: flex;
+    }
+    .room-rail {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(300px, 84vw);
+        padding: 16px 12px;
+        background: var(--bg-primary);
+        border: none;
+        border-right: 1px solid var(--border-color);
+        box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
+        transform: translateX(-100%);
+        transition: transform 0.25s ease;
+        z-index: 10001;
+    }
+    .app-shell.left-rail-open .room-rail {
+        transform: translateX(0);
+    }
+    .app-shell.left-rail-open::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.55);
+        z-index: 10000;
+    }
+}
