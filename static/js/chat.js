@@ -1,21 +1,10 @@
-// syh's chatter 前端主脚本（从 chat.html 抽取）
-// 页面配置通过 window.CHAT_CONFIG 注入，见模板 <script>window.CHAT_CONFIG = ...</script>
 const BASE_PATH = (window.CHAT_CONFIG && window.CHAT_CONFIG.base_path) || '';
 const POLL_INTERVAL = (window.CHAT_CONFIG && window.CHAT_CONFIG.poll_interval) || 3000;
-
 function u(path) { return BASE_PATH + path; }
-
-// 权限判断：permissions 含 "*" 或具体权限点即视为拥有
 function can(permission) {
     const list = (window.CHAT_CONFIG && window.CHAT_CONFIG.permissions) || [];
     return list.indexOf('*') !== -1 || list.indexOf(permission) !== -1;
 }
-
-// html2canvas 按需加载。这个库只有点「生成分享图片」时才用得上，却托管在
-// 第三方 CDN 上：若把它放进 <head>（哪怕加 defer），CDN 一旦慢或不可达，脚本请求
-// 会一直挂着，而 defer 脚本会一直阻塞 DOMContentLoaded —— 本文件的全部初始化
-// 都挂在那个事件上（见下方监听器），结果整个聊天室都不启动。
-// 改成用到时才注入脚本：页面功能与登录换档都不再依赖第三方可用性。
 let _h2cPromise = null;
 function loadHtml2Canvas() {
     if (window.html2canvas) return Promise.resolve(window.html2canvas);
@@ -32,17 +21,10 @@ function loadHtml2Canvas() {
     });
     return _h2cPromise;
 }
-
         document.addEventListener('DOMContentLoaded', function() {
-
-            // ================================================================
-            //  1. 原有工具函数（复制、Toast 等）
-            // ================================================================
             function copyToClipboard(text) {
                 return new Promise((resolve, reject) => {
-                    if (navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(text).then(resolve).catch(reject);
-                    } else {
+                    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(resolve).catch(reject); } else {
                         const textarea = document.createElement('textarea');
                         textarea.value = text;
                         textarea.style.position = 'fixed';
@@ -54,23 +36,15 @@ function loadHtml2Canvas() {
                             document.body.removeChild(textarea);
                             if (ok) resolve();
                             else reject(new Error('execCommand failed'));
-                        } catch (err) {
-                            document.body.removeChild(textarea);
-                            reject(err);
-                        }
+                        } catch (err) { document.body.removeChild(textarea); reject(err); }
                     }
                 });
             }
-
             function showCopyToast() {
                 const t = document.getElementById('copyToast');
                 t.classList.add('show');
                 setTimeout(() => t.classList.remove('show'), 1500);
             }
-
-            // ================================================================
-            //  2. 外观设置（原有，略作保留）
-            // ================================================================
             const settings = {
                 theme: localStorage.getItem('theme') || 'dark',
                 fontSize: parseInt(localStorage.getItem('fontSize')) || 16,
@@ -82,7 +56,6 @@ function loadHtml2Canvas() {
                 onlineDotSize: parseInt(localStorage.getItem('onlineDotSize')) || 8,
             };
             const hlLink = document.getElementById('highlight-theme');
-
             function applyAllSettings() {
                 document.documentElement.style.setProperty('--base-font-size', settings.fontSize + 'px');
                 document.documentElement.style.setProperty('--bubble-radius', settings.bubbleRadius + 'px');
@@ -92,7 +65,6 @@ function loadHtml2Canvas() {
                 document.documentElement.style.setProperty('--online-dot-size', settings.onlineDotSize + 'px');
                 updateHighlightTheme();
             }
-
             function updateHighlightTheme() {
                 let desired = settings.highlightTheme;
                 if (desired === 'auto') desired = settings.theme === 'light' ? 'light' : 'dark';
@@ -100,7 +72,6 @@ function loadHtml2Canvas() {
                     u('/static/js/highlight.js/styles/atom-one-dark.min.css');
                 if (hlLink.getAttribute('href') !== href) hlLink.setAttribute('href', href);
             }
-
             function saveAllSettings() {
                 localStorage.setItem('theme', settings.theme);
                 localStorage.setItem('fontSize', settings.fontSize);
@@ -112,47 +83,28 @@ function loadHtml2Canvas() {
                 localStorage.setItem('onlineDotSize', settings.onlineDotSize);
             }
             function applyThemeState() {
-                if (settings.theme === 'light') {
-                    document.body.classList.add('light-theme');
-                    document.getElementById('modeIndicator').textContent = '亮';
-                } else {
-                    document.body.classList.remove('light-theme');
-                    document.getElementById('modeIndicator').textContent = '暗';
-                }
+                if (settings.theme === 'light') { document.body.classList.add('light-theme'); document.getElementById('modeIndicator').textContent = '亮'; } else { document.body.classList.remove('light-theme'); document.getElementById('modeIndicator').textContent = '暗'; }
                 applyAllSettings();
                 saveAllSettings();
             }
             applyThemeState();
-
-            // 主题圆圈扩散动画：遮罩内承载"新主题克隆页"，入场动画随圆扩散依次播放
-            // 真实页面保持旧主题直至扩散完成，圆外旧主题、圆内新主题动画
-            // （prefers-reduced-motion 时直接切换，不创建遮罩）
             function themeCircleTransition(cx, cy) {
                 const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
                 if (reduce) { applyThemeState(); return; }
                 document.querySelectorAll('.theme-transition').forEach(n => n.remove());
-                // 高亮代码主题随目标主题先行切换（真实与克隆页共用文档级样式表）
                 const hlHref = settings.theme === 'light' ?
                     u('/static/js/highlight.js/styles/atom-one-light.min.css') :
                     u('/static/js/highlight.js/styles/atom-one-dark.min.css');
                 if (hlLink.getAttribute('href') !== hlHref) hlLink.setAttribute('href', hlHref);
-                // 1. 克隆当前页面并套用目标主题
                 const clone = document.body.cloneNode(true);
                 clone.classList.toggle('light-theme', settings.theme === 'light');
                 clone.querySelectorAll('script, .draggable-window, .theme-transition').forEach(n => n.remove());
-                // cloneNode 不复制滚动位置：同步消息区滚动高度，
-                // 否则扩散结束遮罩消失的瞬间，克隆页与真实页滚动位置不一致会跳变
                 const realSd = document.getElementById('sd');
                 const cloneSd = clone.querySelector('#sd');
                 if (realSd && cloneSd) cloneSd.scrollTop = realSd.scrollTop;
-                // 遮罩内克隆体静态展示目标主题：禁用入场动画，避免圆扩散期间
-                // 组件"重绘/重播动画"，遮罩消失时与真实页面无缝衔接
                 clone.querySelectorAll('#chat, .chat-header, .chat-divider, .system-message, .user-info, #chat-combined, .theme-toggle, .appearance-btn, .tools-btn, .admin-entry-btn, #sd, .admin-standalone').forEach(n => { n.style.animation = 'none'; });
                 const mi = clone.querySelector('#modeIndicator');
                 if (mi) mi.textContent = settings.theme === 'light' ? '亮' : '暗';
-                // 2. 遮罩容器承载克隆体，从按钮中心扩散
-                // 挂到 document.documentElement（真实 body 之外），避免克隆体
-                // 从仍带 light-theme 的真实 body 继承错误的主题变量
                 const overlay = document.createElement('div');
                 overlay.className = 'theme-transition';
                 overlay.style.clipPath = `circle(0px at ${cx}px ${cy}px)`;
@@ -162,9 +114,6 @@ function loadHtml2Canvas() {
                 const maxR = Math.hypot(Math.max(cx, window.innerWidth - cx),
                                         Math.max(cy, window.innerHeight - cy)) + 20;
                 overlay.style.clipPath = `circle(${maxR}px at ${cx}px ${cy}px)`;
-                // 3. 扩散完成：真实页面切换主题并移除遮罩。
-                // 先禁用 body 的 0.15s 背景/颜色过渡（否则遮罩消失瞬间会看到
-                // 真实页面重新渐变一遍 = 闪烁），下一帧再恢复。
                 setTimeout(() => {
                     document.body.style.transition = 'none';
                     applyThemeState();
@@ -172,59 +121,33 @@ function loadHtml2Canvas() {
                     requestAnimationFrame(() => { document.body.style.transition = ''; });
                 }, 500);
             }
-
             document.getElementById('themeToggle').addEventListener('click', () => {
                 settings.theme = settings.theme === 'light' ? 'dark' : 'light';
                 const r = document.getElementById('themeToggle').getBoundingClientRect();
                 themeCircleTransition(r.left + r.width / 2, r.top + r.height / 2);
             });
-
-            // ================================================================
-            //  3. 工具弹窗（原有）
-            // ================================================================
             const toolsModal = document.getElementById('toolsModal');
             const toolsBtn = document.getElementById('toolsBtn');
             const toolsCloseBtn = document.getElementById('toolsCloseBtn');
-
-            function openToolsModal() {
-                toolsModal.classList.add('active');
-                toolsModal.classList.remove('closing');
-            }
-
+            function openToolsModal() { toolsModal.classList.add('active'); toolsModal.classList.remove('closing'); }
             function closeToolsModal() {
                 toolsModal.classList.add('closing');
                 toolsModal.classList.remove('active');
-                const h = () => {
-                    toolsModal.classList.remove('closing');
-                    toolsModal.removeEventListener('transitionend', h);
-                };
+                const h = () => { toolsModal.classList.remove('closing'); toolsModal.removeEventListener('transitionend', h); };
                 toolsModal.addEventListener('transitionend', h);
             }
             toolsBtn.addEventListener('click', openToolsModal);
             toolsCloseBtn.addEventListener('click', closeToolsModal);
-            toolsModal.addEventListener('click', (e) => {
-                if (e.target === toolsModal) closeToolsModal();
-            });
-
-            // ================================================================
-            //  4. 可拖拽窗口（原有）
-            // ================================================================
+            toolsModal.addEventListener('click', (e) => { if (e.target === toolsModal) closeToolsModal(); });
             let windowZIndex = 3000;
             const openWindows = {};
-
-            function bringWindowToFront(win) {
-                windowZIndex++;
-                win.style.zIndex = windowZIndex;
-            }
-
-            // 聚焦已打开的窗口：置顶 + 高亮动画（与文件窗口一致）
+            function bringWindowToFront(win) { windowZIndex++; win.style.zIndex = windowZIndex; }
             function focusWindow(win) {
                 bringWindowToFront(win);
                 win.classList.remove('highlight');
                 void win.offsetWidth;
                 win.classList.add('highlight');
             }
-
             function animateLShapedCorners(win) {
                 const r = win.getBoundingClientRect();
                 const cx = r.left + r.width / 2,
@@ -269,7 +192,6 @@ function loadHtml2Canvas() {
                         bl.remove(); }, 250);
                 }, 300);
             }
-
             function closeDraggableWindow(win, key) {
                 if (win._closing) return;
                 win._closing = true;
@@ -323,15 +245,11 @@ function loadHtml2Canvas() {
                     }, 250);
                 }, 300);
             }
-
             function createDraggableWindow(title, html, showProgress, key) {
                 const win = document.createElement('div');
                 win.className = 'draggable-window';
-                // 手机端：窗口全屏页面化（.window-mobile，跳过随机定位与拖拽）
                 const isMobile = window.matchMedia('(max-width: 768px)').matches;
-                if (isMobile) {
-                    win.classList.add('window-mobile');
-                } else {
+                if (isMobile) { win.classList.add('window-mobile'); } else {
                     win.style.left = Math.max(30, (window.innerWidth - 550) / 2 + Math.random() * 80) + 'px';
                     win.style.top = Math.max(30, (window.innerHeight - 400) / 2 + Math.random() * 60) + 'px';
                     win.style.width = '600px';
@@ -371,14 +289,9 @@ function loadHtml2Canvas() {
                 setTimeout(() => animateLShapedCorners(win), 20);
                 return win;
             }
-
-            // ================================================================
-            //  5. 外观设置窗口（原有）
-            // ================================================================
             function buildSettingsSubpage(win, page) {
                 const c = win.querySelector('.window-content');
                 c.style.cursor = 'default';
-                // 子页切换方向感知过渡：返回主页左滑入，前进右滑入（首次打开不动画）
                 const prevPage = win._settingsPage || null;
                 win._settingsPage = page;
                 let html = '';
@@ -447,16 +360,11 @@ function loadHtml2Canvas() {
                         saveAllSettings(); });
                 }
             }
-
             document.getElementById('appearanceBtn').addEventListener('click', () => {
-                if (openWindows['settings']) {
-                    focusWindow(openWindows['settings']);
-                    return;
-                }
+                if (openWindows['settings']) { focusWindow(openWindows['settings']); return; }
                 const w = createDraggableWindow('外观设置', '', false, 'settings');
                 buildSettingsSubpage(w, 'main');
             });
-
             function randomCode() {
                 const s = ['def hello(): print("Hello, World!")', 'const x = [1,2,3].map(n => n*2);',
                     'import os\nos.system("clear")', 'fetch("/api/data").then(r => r.json())',
@@ -472,25 +380,14 @@ function loadHtml2Canvas() {
                 for (let i = 0; i < 40; i++) lines.push(s[Math.floor(Math.random() * s.length)]);
                 return lines.join('\n');
             }
-
-            // ================================================================
-            //  6. 文件预览（原有）
-            // ================================================================
             const PREVIEW_EXTS = ['txt', 'py', 'js', 'html', 'css', 'json', 'md', 'xml', 'yaml', 'yml', 'sh', 'bat', 'ini',
                 'cfg', 'conf', 'log', 'java', 'c', 'cpp', 'h', 'php', 'rb', 'go', 'rs', 'swift', 'kt', 'ts', 'jsx', 'vue',
                 'sql', 'r', 'pl', 'lua', 'in', 'out'
             ];
             const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
-
             function isPreviewableText(fn) { return PREVIEW_EXTS.includes((fn || '').split('.').pop().toLowerCase()); }
-
             function isImageFile(fn) { return IMAGE_EXTS.includes((fn || '').split('.').pop().toLowerCase()); }
-
-            function uploadUrl(filename) {
-                return u('/static/uploads/') + encodeURIComponent(filename);
-            }
-
-            // 文件图标：按扩展名生成彩色图标（无扩展名显示 FILE）
+            function uploadUrl(filename) { return u('/static/uploads/') + encodeURIComponent(filename); }
             const FILE_ICON_COLORS = {
                 image: '#8b5cf6', audio: '#f59e0b', video: '#ef4444', archive: '#eab308',
                 code: '#22c55e', document: '#3b82f6', data: '#14b8a6', exec: '#64748b', default: '#94a3b8'
@@ -507,31 +404,18 @@ function loadHtml2Canvas() {
                 data: ['db', 'sqlite', 'dat', 'bak', 'pkl'],
                 exec: ['exe', 'msi', 'apk', 'appimage', 'run', 'bin']
             };
-
             function fileIconColor(filename) {
                 const ext = (filename || '').split('.').pop().toLowerCase();
-                for (const key in FILE_ICON_CATEGORY) {
-                    if (FILE_ICON_CATEGORY[key].includes(ext)) return FILE_ICON_COLORS[key];
-                }
+                for (const key in FILE_ICON_CATEGORY) { if (FILE_ICON_CATEGORY[key].includes(ext)) return FILE_ICON_COLORS[key]; }
                 return FILE_ICON_COLORS.default;
             }
-
-            // 文件图标：由文件 Hash 种子确定性生成唯一徽章 + 扩展名角标。
-            // 种子化生成（同一 Hash 恒为同一图标，不同 Hash 图标各异）；旧消息无
-            // file_hash 时回退为文件名确定性哈希，保证图标稳定。
             function hashToSeed(fileHash, filename) {
                 const name = filename || '';
-                if (fileHash && /^[0-9a-fA-F]{8}/.test(fileHash)) {
-                    return parseInt(fileHash.slice(0, 8), 16) >>> 0;
-                }
+                if (fileHash && /^[0-9a-fA-F]{8}/.test(fileHash)) { return parseInt(fileHash.slice(0, 8), 16) >>> 0; }
                 let h = 1779033703 ^ name.length;
-                for (let i = 0; i < name.length; i++) {
-                    h = Math.imul(h ^ name.charCodeAt(i), 3432918353);
-                    h = (h << 13) | (h >>> 19);
-                }
+                for (let i = 0; i < name.length; i++) { h = Math.imul(h ^ name.charCodeAt(i), 3432918353); h = (h << 13) | (h >>> 19); }
                 return (h ^ (h >>> 16)) >>> 0;
             }
-
             function mulberry32(seed) {
                 let a = seed >>> 0;
                 return function() {
@@ -542,11 +426,6 @@ function loadHtml2Canvas() {
                     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
                 };
             }
-
-            // 生成式徽章：由种子决定层数、顶点数、半径、抖动、旋转与色相，
-            // 同一种子恒输出同一 SVG（确定性），不同种子图案各异。
-            // 生成式图标：点阵像素。由种子决定网格尺寸、点亮密度、洗牌顺序与色相，
-            // 同一种子恒输出同一矩阵（确定性），不同种子图案各异。
             function fileEmblemSvg(seed, accentColor) {
                 const rand = mulberry32(seed);
                 const hue = Math.floor(rand() * 360);
@@ -561,10 +440,7 @@ function loadHtml2Canvas() {
                 const positions = [];
                 for (let row = 0; row < grid; row++) {
                     for (let col = 0; col < grid; col++) {
-                        positions.push({
-                            x: margin + (48 - margin * 2) * (col / (grid - 1)),
-                            y: margin + (48 - margin * 2) * (row / (grid - 1))
-                        });
+                        positions.push({ x: margin + (48 - margin * 2) * (col / (grid - 1)), y: margin + (48 - margin * 2) * (row / (grid - 1)) });
                     }
                 }
                 for (let i = positions.length - 1; i > 0; i--) {
@@ -586,18 +462,15 @@ function loadHtml2Canvas() {
                 }
                 return `<svg class="file-emblem" viewBox="0 0 48 48" aria-hidden="true">${parts.join('')}</svg>`;
             }
-
             function fileExtensionLabel(filename) {
                 const dot = (filename || '').lastIndexOf('.');
                 return dot > 0 ? filename.slice(dot + 1).slice(0, 5).toUpperCase() : 'FILE';
             }
-
             function fileIconHtml(filename, fileHash) {
                 const seed = hashToSeed(fileHash, filename);
                 const color = fileIconColor(filename);
                 return `<span class="file-icon" style="--file-icon-color:${color};">${fileEmblemSvg(seed, color)}<span class="file-ext-badge">${escapeHtml(fileExtensionLabel(filename))}</span></span>`;
             }
-
             function formatBytes(bytes) {
                 const value = Number(bytes);
                 if (!Number.isFinite(value) || value < 0) return '';
@@ -605,14 +478,9 @@ function loadHtml2Canvas() {
                 const units = ['KB', 'MB', 'GB', 'TB'];
                 let amount = value;
                 let unit = '';
-                for (const name of units) {
-                    amount /= 1024;
-                    unit = name;
-                    if (amount < 1024) break;
-                }
+                for (const name of units) { amount /= 1024; unit = name; if (amount < 1024) break; }
                 return (amount >= 100 ? amount.toFixed(0) : amount.toFixed(1)) + ' ' + unit;
             }
-
             function fileDownload(url, filename) {
                 const a = document.createElement('a');
                 a.href = url;
@@ -621,18 +489,13 @@ function loadHtml2Canvas() {
                 a.click();
                 a.remove();
             }
-
             function setupWindowLinkButton(win, url) {
                 const button = win.querySelector('.link-window-btn');
                 button.style.display = 'inline-block';
                 button.onclick = () => copyToClipboard(location.origin + url).then(showCopyToast).catch(() => alert('复制失败'));
             }
-
             function openFileWindow(url, filename, fileHash) {
-                if (openWindows[url]) {
-                    focusWindow(openWindows[url]);
-                    return;
-                }
+                if (openWindows[url]) { focusWindow(openWindows[url]); return; }
                 if (isImageFile(filename)) {
                     const w = createDraggableWindow(filename, '', false, url);
                     w.querySelector('.window-content').innerHTML =
@@ -689,20 +552,13 @@ function loadHtml2Canvas() {
                             let pct = (e.loaded / e.total) * 100;
                             pf.style.width = pct + '%';
                             pt.textContent = `下载中 ${Math.round(pct)}% (${(e.loaded/1024).toFixed(1)}KB)`;
-                            if (e.total > 1024 * 1024) {
-                                xhr.abort();
-                                pt.textContent = '文件超过1MB';
-                                cd.innerHTML = '<p style="color:var(--fg-muted);">文件过大</p>';
-                            }
+                            if (e.total > 1024 * 1024) { xhr.abort(); pt.textContent = '文件超过1MB'; cd.innerHTML = '<p style="color:var(--fg-muted);">文件过大</p>'; }
                         }
                     });
                     xhr.addEventListener('load', () => {
                         if (xhr.status === 200) {
                             let content = xhr.responseText;
-                            if (content.length > 1024 * 1024) {
-                                pt.textContent = '文件超过1MB';
-                                cd.innerHTML = '<p style="color:var(--fg-muted);">文件过大</p>';
-                            } else {
+                            if (content.length > 1024 * 1024) { pt.textContent = '文件超过1MB'; cd.innerHTML = '<p style="color:var(--fg-muted);">文件过大</p>'; } else {
                                 pf.style.width = '100%';
                                 pt.textContent = '下载完成';
                                 let ext = filename.split('.').pop().toLowerCase();
@@ -719,15 +575,9 @@ function loadHtml2Canvas() {
                                     }).catch(() => alert('复制失败'));
                                 };
                             }
-                        } else {
-                            pt.textContent = '下载失败';
-                            cd.innerHTML = '<p style="color: var(--error-color);">文件下载失败</p>';
-                        }
+                        } else { pt.textContent = '下载失败'; cd.innerHTML = '<p style="color: var(--error-color);">文件下载失败</p>'; }
                     });
-                    xhr.addEventListener('error', () => {
-                        pt.textContent = '下载出错';
-                        cd.innerHTML = '<p style="color: var(--error-color);">下载出错</p>';
-                    });
+                    xhr.addEventListener('error', () => { pt.textContent = '下载出错'; cd.innerHTML = '<p style="color: var(--error-color);">下载出错</p>'; });
                     xhr.send();
                     return;
                 }
@@ -748,20 +598,12 @@ function loadHtml2Canvas() {
                 setupWindowLinkButton(w, url);
                 openWindows[url] = w;
             }
-
-            // ================================================================
-            //  7. 表情包（原有）
-            // ================================================================
             function openEmojiWindow() {
-                if (openWindows['emoji']) {
-                    focusWindow(openWindows['emoji']);
-                    return;
-                }
+                if (openWindows['emoji']) { focusWindow(openWindows['emoji']); return; }
                 const w = createDraggableWindow('我的表情包', '', false, 'emoji');
                 w.querySelector('.window-content').innerHTML = '<p style="color:var(--fg-muted);">加载中...</p>';
                 loadEmojiList(w);
             }
-
             function loadEmojiList(win) {
                 const cd = win.querySelector('.window-content');
                 $.get(u('/chat/emoji/list/' + encodeURIComponent(currentUser) + '?update=' + encodeURIComponent(upd)), function(data) {
@@ -772,9 +614,7 @@ function loadHtml2Canvas() {
                             html +=
                                 `<div class="emoji-item-wrapper"><img src="${u('/chat/emoji/static/')}${currentUser}/${fn}" alt="${fn}" title="${fn}" class="emoji-item" data-filename="${fn}"><span class="emoji-delete-btn" data-filename="${fn}" title="删除"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></span></div>`;
                         });
-                    } else {
-                        html += '<p style="color:var(--fg-muted); grid-column:1/-1; text-align:center;">还没有表情包</p>';
-                    }
+                    } else { html += '<p style="color:var(--fg-muted); grid-column:1/-1; text-align:center;">还没有表情包</p>'; }
                     html += '</div>';
                     cd.innerHTML = html;
                     document.getElementById('emojiUploadBtn').addEventListener('click', function() {
@@ -794,20 +634,14 @@ function loadHtml2Canvas() {
                                 data: fd,
                                 processData: false,
                                 contentType: false,
-                                success: function(res) {
-                                    if (res.success) loadEmojiList(win);
-                                    else alert('上传失败: ' + res.error);
-                                },
+                                success: function(res) { if (res.success) loadEmojiList(win); else alert('上传失败: ' + res.error); },
                                 error: function() { alert('上传出错'); }
                             });
                         };
                         input.click();
                     });
                     document.querySelectorAll('.emoji-item').forEach(img => {
-                        img.addEventListener('click', function() {
-                            const fn = this.getAttribute('data-filename');
-                            sendEmojiDirect(fn);
-                        });
+                        img.addEventListener('click', function() { const fn = this.getAttribute('data-filename'); sendEmojiDirect(fn); });
                     });
                     document.querySelectorAll('.emoji-delete-btn').forEach(btn => {
                         btn.addEventListener('click', function(e) {
@@ -818,54 +652,32 @@ function loadHtml2Canvas() {
                                     url: u('/chat/emoji/delete'),
                                     type: 'POST',
                                     data: { username: currentUser, filename: fn, update: upd },
-                                    success: function(res) {
-                                        if (res.success) loadEmojiList(win);
-                                        else alert('删除失败: ' + res.error);
-                                    },
+                                    success: function(res) { if (res.success) loadEmojiList(win); else alert('删除失败: ' + res.error); },
                                     error: function() { alert('删除出错'); }
                                 });
                             }
                         });
                     });
-                }).fail(function() {
-                    cd.innerHTML = '<p style="color:var(--fg-muted);">加载失败</p>';
-                });
+                }).fail(function() { cd.innerHTML = '<p style="color:var(--fg-muted);">加载失败</p>'; });
             }
-
             function sendEmojiDirect(filename) {
                 const text = '::emoji::' + filename;
                 if (isSending || isMuted()) return;
                 isSending = true;
                 stopPolling();
-                sendTextMessage(text, function(ok) {
-                    if (!ok) alert('发送表情包失败');
-                    isSending = false;
-                    startPolling();
-                });
+                sendTextMessage(text, function(ok) { if (!ok) alert('发送表情包失败'); isSending = false; startPolling(); });
             }
             document.getElementById('emojiInputBtn').addEventListener('click', openEmojiWindow);
-
-            // ================================================================
-            //  8. @ 补全（原有）
-            // ================================================================
             let allUsers = [];
-
             function fetchUserList() {
-                $.get(u('/username-list'), function(data) {
-                    if (data) allUsers = data.split('||').filter(u => u.trim() !== '');
-                }).fail(function() { console.warn('获取用户名列表失败'); });
+                $.get(u('/username-list'), function(data) { if (data) allUsers = data.split('||').filter(u => u.trim() !== ''); }).fail(function() { console.warn('获取用户名列表失败'); });
             }
             fetchUserList();
-
-            function getFilteredUsers() {
-                return allUsers.filter(u => u !== currentUser && u !== '聊天室');
-            }
-
+            function getFilteredUsers() { return allUsers.filter(u => u !== currentUser && u !== '聊天室'); }
             function escapeHtml(text) {
                 const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
                 return text.replace(/[&<>"']/g, m => map[m]);
             }
-
             function highlightMentionIfNeeded(text, isOwn) {
                 if (isOwn) return escapeHtml(text);
                 const escaped = escapeHtml(text);
@@ -874,10 +686,8 @@ function loadHtml2Canvas() {
                 const regex = new RegExp(`(?<![\\w\u4e00-\u9fff])@(${escapedUser})(?![\\w\u4e00-\u9fff])`, 'g');
                 return escaped.replace(regex, '<span class="mention">@$1</span>');
             }
-
             const acMenu = document.querySelector('.autocomplete-menu');
             let acIndex = -1;
-
             function showAutocomplete(input) {
                 const val = input.value;
                 const cursorPos = input.selectionStart;
@@ -892,22 +702,14 @@ function loadHtml2Canvas() {
                             const item = document.createElement('div');
                             item.className = 'autocomplete-item';
                             item.textContent = u;
-                            item.addEventListener('click', () => {
-                                insertMention(input, match.index, u);
-                                acMenu.classList.remove('active');
-                            });
+                            item.addEventListener('click', () => { insertMention(input, match.index, u); acMenu.classList.remove('active'); });
                             acMenu.appendChild(item);
                         });
                         acMenu.classList.add('active');
                         acIndex = -1;
-                    } else {
-                        acMenu.classList.remove('active');
-                    }
-                } else {
-                    acMenu.classList.remove('active');
-                }
+                    } else { acMenu.classList.remove('active'); }
+                } else { acMenu.classList.remove('active'); }
             }
-
             function insertMention(input, startIndex, username) {
                 const val = input.value;
                 const cursorPos = input.selectionStart;
@@ -918,8 +720,6 @@ function loadHtml2Canvas() {
                 input.setSelectionRange(newCursor, newCursor);
                 input.focus();
             }
-
-            // 右键头像「提及」：把 @用户名 追加到输入框末尾，并保持焦点便于继续输入
             function appendMention(username) {
                 const input = document.getElementById('upft');
                 if (!input) return;
@@ -930,55 +730,25 @@ function loadHtml2Canvas() {
                 input.focus();
                 resizeUpft();
             }
-
             const upft = document.getElementById('upft');
-            function resizeUpft() {
-                if (!upft) return;
-                upft.style.height = 'auto';
-                upft.style.height = Math.min(upft.scrollHeight, 120) + 'px';
-            }
+            function resizeUpft() { if (!upft) return; upft.style.height = 'auto'; upft.style.height = Math.min(upft.scrollHeight, 120) + 'px'; }
             upft.addEventListener('input', function() { showAutocomplete(this); resizeUpft(); });
             resizeUpft();
             upft.addEventListener('keydown', function(e) {
                 if (acMenu.classList.contains('active')) {
                     const items = acMenu.querySelectorAll('.autocomplete-item');
-                    if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        acIndex = Math.min(acIndex + 1, items.length - 1);
-                        updateAcSelection(items);
-                    } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        acIndex = Math.max(acIndex - 1, 0);
-                        updateAcSelection(items);
-                    } else if (e.key === 'Enter' && !e.shiftKey) {
-                        if (acIndex >= 0 && items[acIndex]) {
-                            e.preventDefault();
-                            // 选中候选人只插入 @用户名，不能继续冒泡触发换行后的发送逻辑。
-                            // 再次按 Enter 才会发送。
-                            e.stopImmediatePropagation();
-                            items[acIndex].click();
-                        } else {
-                            acMenu.classList.remove('active');
-                        }
-                    } else if (e.key === 'Escape') {
-                        acMenu.classList.remove('active');
-                    }
+                    if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = Math.min(acIndex + 1, items.length - 1); updateAcSelection(items); } else if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = Math.max(acIndex - 1, 0); updateAcSelection(items); } else if (e.key === 'Enter' && !e.shiftKey) {
+                        if (acIndex >= 0 && items[acIndex]) { e.preventDefault(); e.stopImmediatePropagation(); items[acIndex].click(); } else { acMenu.classList.remove('active'); }
+                    } else if (e.key === 'Escape') { acMenu.classList.remove('active'); }
                 }
             });
-
             function updateAcSelection(items) {
                 items.forEach((item, i) => {
                     item.classList.toggle('selected', i === acIndex);
                     if (i === acIndex) item.scrollIntoView({ block: 'nearest' });
                 });
             }
-            document.addEventListener('click', function(e) {
-                if (!acMenu.contains(e.target) && e.target !== upft) acMenu.classList.remove('active');
-            });
-
-            // ================================================================
-            //  9. 聊天核心（原有，但修改了 update 以支持选择模式）
-            // ================================================================
+            document.addEventListener('click', function(e) { if (!acMenu.contains(e.target) && e.target !== upft) acMenu.classList.remove('active'); });
             var currentUser = window.CHAT_CONFIG.username;
             let upd = window.CHAT_CONFIG.update;
             const currentUserIsAdmin = window.CHAT_CONFIG.is_admin;
@@ -1024,9 +794,7 @@ function loadHtml2Canvas() {
                 const now = new Date();
                 const pad = n => (n < 10 ? '0' : '') + n;
                 const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
-                if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
-                    return hm;
-                }
+                if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) { return hm; }
                 return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm;
             }
             function isRoomNeedsAudit(room) {
@@ -1036,7 +804,6 @@ function loadHtml2Canvas() {
                 const lastTs = Number(room.last_message_at || 0);
                 return lastTs > seenTs + 0.5;
             }
-
             function unlockMentionAudio() {
                 if (!mentionAudioContext) {
                     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -1045,7 +812,6 @@ function loadHtml2Canvas() {
                 }
                 if (mentionAudioContext.state === 'suspended') mentionAudioContext.resume();
             }
-
             function playMentionNotification() {
                 unlockMentionAudio();
                 if (!mentionAudioContext || mentionAudioContext.state !== 'running') return;
@@ -1063,13 +829,11 @@ function loadHtml2Canvas() {
                 oscillator.start(now);
                 oscillator.stop(now + 0.23);
             }
-
             function messageMentionsCurrentUser(message) {
                 if (!message || message.user === currentUser || !currentUser) return false;
                 const escapedUser = currentUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 return new RegExp('(^|\\s)@' + escapedUser + '(?![\\w\\u4e00-\\u9fff])').test(message.content);
             }
-
             function notifyNewMentions(messages) {
                 const currentIds = new Set(messages.map(message => message.id));
                 if (knownMessageIds) {
@@ -1078,17 +842,13 @@ function loadHtml2Canvas() {
                 }
                 knownMessageIds = currentIds;
             }
-
             document.addEventListener('pointerdown', unlockMentionAudio, { once: true });
             document.addEventListener('keydown', unlockMentionAudio, { once: true });
-
             const fileInput = document.getElementById('file-input');
             const filePickerBtn = document.getElementById('filePickerBtn');
             const fileCards = document.getElementById('fileCards');
             let pendingFiles = [];
             const MAX_PENDING_FILES = 20;
-
-            // 追加文件（而非覆盖）：按 文件名+大小+修改时间 去重，超出上限忽略
             function appendPendingFiles(list) {
                 let added = 0, dup = 0, overflow = 0;
                 Array.from(list || []).forEach(function (f) {
@@ -1108,8 +868,6 @@ function loadHtml2Canvas() {
                 if (parts.length) showHintToast(parts.join('，') + (overflow || dup ? '' : ''));
                 return { added: added, dup: dup, overflow: overflow };
             }
-
-            // 轻量提示：复用复制提示条样式
             let hintToastTimer = null;
             function showHintToast(text) {
                 const t = document.getElementById('copyToast');
@@ -1122,8 +880,6 @@ function loadHtml2Canvas() {
                     t.textContent = '复制成功';   // 还原默认文案，避免影响复制提示
                 }, 1800);
             }
-
-            // 将待发送文件数组同步回 fileInput.files（发送流程读取该值）
             function syncFileInput() {
                 try {
                     const transfer = new DataTransfer();
@@ -1131,7 +887,6 @@ function loadHtml2Canvas() {
                     fileInput.files = transfer.files;
                 } catch (_) { /* 旧浏览器不支持写入时仅保留数组 */ }
             }
-
             function renderFileCards() {
                 if (!fileCards) return;
                 fileCards.replaceChildren();
@@ -1155,55 +910,35 @@ function loadHtml2Canvas() {
                     remove.title = '移除文件';
                     remove.setAttribute('aria-label', '移除 ' + file.name);
                     remove.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>';
-                    remove.addEventListener('click', () => {
-                        pendingFiles.splice(index, 1);
-                        syncFileInput();
-                        renderFileCards();
-                    });
+                    remove.addEventListener('click', () => { pendingFiles.splice(index, 1); syncFileInput(); renderFileCards(); });
                     card.append(info, remove);
                     fileCards.appendChild(card);
                 });
-                // 多于 1 个文件时提供一键清空
                 if (pendingFiles.length > 1) {
                     const clearAll = document.createElement('button');
                     clearAll.type = 'button';
                     clearAll.className = 'file-cards-clear';
                     clearAll.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> 清空全部 (' + pendingFiles.length + ')';
-                    clearAll.addEventListener('click', () => {
-                        pendingFiles = [];
-                        syncFileInput();
-                        renderFileCards();
-                    });
+                    clearAll.addEventListener('click', () => { pendingFiles = []; syncFileInput(); renderFileCards(); });
                     fileCards.appendChild(clearAll);
                 }
                 fileCards.style.display = pendingFiles.length ? '' : 'none';
             }
-
             filePickerBtn.addEventListener('click', () => { if (!isMuted()) fileInput.click(); });
             fileInput.addEventListener('change', function() {
                 appendPendingFiles(this.files);
                 this.value = '';   // 重置以便可再次选择同一批文件
             });
-
-            // ---- 文件拖放：拖入文件填入待发送区（不自动发送） ----
             const chatArea = document.getElementById('chat');
             let dragDepth = 0;
-
-            function isFileDrag(event) {
-                return event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') !== -1;
-            }
-
+            function isFileDrag(event) { return event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') !== -1; }
             chatArea.addEventListener('dragenter', function(e) {
                 if (isMuted() || !isFileDrag(e)) return;
                 e.preventDefault();
                 dragDepth++;
                 chatArea.classList.add('drag-over');
             });
-            chatArea.addEventListener('dragover', function(e) {
-                if (isMuted() || !isFileDrag(e)) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
-            });
+            chatArea.addEventListener('dragover', function(e) { if (isMuted() || !isFileDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
             chatArea.addEventListener('dragleave', function(e) {
                 if (!isFileDrag(e)) return;
                 dragDepth = Math.max(0, dragDepth - 1);
@@ -1218,10 +953,8 @@ function loadHtml2Canvas() {
                 if (!files || !files.length) return;
                 appendPendingFiles(files);   // 追加而非覆盖
             });
-            // 阻止在聊天区域外误拖放导致浏览器打开文件
             window.addEventListener('dragover', function(e) { if (isFileDrag(e)) e.preventDefault(); });
             window.addEventListener('drop', function(e) { if (isFileDrag(e)) e.preventDefault(); });
-
             function formatRemaining(seconds) {
                 const hours = Math.floor(seconds / 3600);
                 const minutes = Math.floor((seconds % 3600) / 60);
@@ -1230,11 +963,7 @@ function loadHtml2Canvas() {
                 if (minutes) return minutes + '分 ' + rest + '秒';
                 return rest + '秒';
             }
-
-            function isMuted() {
-                return muteUntil > Date.now() + clockOffset;
-            }
-
+            function isMuted() { return muteUntil > Date.now() + clockOffset; }
             function setMuteState(until, serverTime) {
                 const numericUntil = Number(until || 0) * 1000;
                 if (Number.isFinite(serverTime)) clockOffset = serverTime * 1000 - Date.now();
@@ -1244,10 +973,7 @@ function loadHtml2Canvas() {
                 if (isMuted()) {
                     status.classList.add('active');
                     status.textContent = '当前处于禁言状态，剩余 ' + formatRemaining(Math.max(1, Math.ceil((muteUntil - Date.now() - clockOffset) / 1000))) + '。';
-                } else {
-                    status.classList.remove('active');
-                    status.textContent = '';
-                }
+                } else { status.classList.remove('active'); status.textContent = ''; }
                 const controls = [
                     document.getElementById('upft'), document.getElementById('file-input'),
                     document.getElementById('filePickerBtn'), document.getElementById('sendBtn'),
@@ -1255,28 +981,21 @@ function loadHtml2Canvas() {
                 ];
                 controls.forEach(control => { if (control) control.disabled = isMuted(); });
             }
-
-            function updateMuteCountdown() {
-                if (muteUntil && !isMuted()) setMuteState(0);
-                else setMuteState(muteUntil / 1000);
-            }
+            function updateMuteCountdown() { if (muteUntil && !isMuted()) setMuteState(0); else setMuteState(muteUntil / 1000); }
             setMuteState(muteUntil / 1000);
             muteInterval = setInterval(updateMuteCountdown, 1000);
-
             function stopPolling() {
                 if (updateInterval) clearInterval(updateInterval);
                 if (loginInterval) clearInterval(loginInterval);
                 updateInterval = null;
                 loginInterval = null;
             }
-
             function startPolling() {
                 if (!sessionValid) return;
                 stopPolling();
                 updateInterval = setInterval(update, 3000);
                 loginInterval = setInterval(login, 3000);
             }
-
             function handleAjaxError(xhr, fallback) {
                 let body = xhr && xhr.responseJSON;
                 if (!body && xhr && xhr.responseText) {
@@ -1285,13 +1004,11 @@ function loadHtml2Canvas() {
                 if (body && body.muted_until) setMuteState(body.muted_until);
                 alert((body && body.error) || fallback);
             }
-
             function clearReply() {
                 pendingReply = null;
                 document.getElementById('replyCompose').classList.remove('active');
                 document.getElementById('replyComposeText').textContent = '';
             }
-
             function setReplyTarget(message) {
                 pendingReply = message;
                 document.getElementById('replyComposeText').textContent = message.user + ': ' + messageSummary(message);
@@ -1299,7 +1016,6 @@ function loadHtml2Canvas() {
                 document.getElementById('upft').focus();
             }
             document.getElementById('cancelReplyBtn').addEventListener('click', clearReply);
-
             const sendBtn = document.getElementById('sendBtn');
             const warningHint = document.getElementById('warningHint') || document.createElement('div');
             warningHint.className = 'warning-hint';
@@ -1307,14 +1023,12 @@ function loadHtml2Canvas() {
                 warningHint.id = 'warningHint';
                 document.querySelector('#chat-combined .text-field').appendChild(warningHint);
             }
-
             function checkWarning() {
                 const text = $('#upft').val().trim();
                 warningHint.style.display = text.startsWith('::file::') || text.startsWith('::img::') || text.startsWith('::wav::') || text.startsWith('::emoji::') ? 'block' : 'none';
                 warningHint.textContent = '该消息会按普通文本发送。';
             }
             $('#upft').on('input', checkWarning);
-
             function sendTextMessage(text, callback) {
                 termLog('cmd', text);
                 const t0 = performance.now();
@@ -1332,14 +1046,8 @@ function loadHtml2Canvas() {
                             if (msg.command.status === 'executed') {
                                 const resultText = msg.chat || msg.content || '';
                                 termLog('result', '[' + name + '] 执行成功' + (resultText ? ' → ' + resultText : '（无返回结果，已按普通消息发送）'));
-                            } else if (msg.command.status === 'permission_denied') {
-                                termLog('error', '[' + name + '] 权限不足，命令未执行');
-                            } else {
-                                termLog('result', '[' + name + '] 未知命令，已按普通消息发送');
-                            }
-                        } else if (msg) {
-                            termLog('request', '消息内容：' + (msg.chat || msg.content || ''));
-                        }
+                            } else if (msg.command.status === 'permission_denied') { termLog('error', '[' + name + '] 权限不足，命令未执行'); } else { termLog('result', '[' + name + '] 未知命令，已按普通消息发送'); }
+                        } else if (msg) { termLog('request', '消息内容：' + (msg.chat || msg.content || '')); }
                         if (msg) echoSentMessage(msg);
                         $('#upft').val('');
                         resizeUpft();
@@ -1354,11 +1062,8 @@ function loadHtml2Canvas() {
                     }
                 });
             }
-
             if (sendBtn) {
-                // ---- 逐文件上传进度 UI（卡片底部细进度条 + 状态描边） ----
                 const cardEls = () => Array.from(fileCards.querySelectorAll('.file-card'));
-
                 function startSendProgressUI() {
                     cardEls().forEach(el => {
                         el.classList.add('is-queued');
@@ -1368,7 +1073,6 @@ function loadHtml2Canvas() {
                         el.appendChild(bar);
                     });
                 }
-
                 function setSendProgress(index, pct) {
                     const el = cardEls()[index];
                     if (!el) return;
@@ -1376,7 +1080,6 @@ function loadHtml2Canvas() {
                     const bar = el.querySelector('.file-card-progress');
                     if (bar) bar.style.width = Math.round(pct * 100) + '%';
                 }
-
                 function finishSendCard(index, ok) {
                     const el = cardEls()[index];
                     if (!el) return;
@@ -1384,7 +1087,6 @@ function loadHtml2Canvas() {
                     el.classList.toggle('is-done', !!ok);
                     el.classList.toggle('is-failed', !ok);
                 }
-
                 sendBtn.addEventListener('click', function(e) {
                     e.preventDefault();
                     if (isSending || isMuted()) return;
@@ -1408,9 +1110,7 @@ function loadHtml2Canvas() {
                             xhr: function() {
                                 const xhr = $.ajaxSettings.xhr();
                                 if (xhr.upload) {
-                                    xhr.upload.addEventListener('progress', function(ev) {
-                                        if (ev.lengthComputable) setSendProgress(index, ev.loaded / ev.total);
-                                    });
+                                    xhr.upload.addEventListener('progress', function(ev) { if (ev.lengthComputable) setSendProgress(index, ev.loaded / ev.total); });
                                 }
                                 return xhr;
                             },
@@ -1420,11 +1120,7 @@ function loadHtml2Canvas() {
                                 finishSendCard(index, true);
                                 done(true);
                             },
-                            error: function(xhr) {
-                                finishSendCard(index, false);
-                                handleAjaxError(xhr, '文件上传失败');
-                                done(false);
-                            }
+                            error: function(xhr) { finishSendCard(index, false); handleAjaxError(xhr, '文件上传失败'); done(false); }
                         });
                     };
                     const uploadAll = function(done) {
@@ -1444,29 +1140,15 @@ function loadHtml2Canvas() {
                         syncFileInput();
                         setTimeout(() => { renderFileCards(); }, fileOk ? 600 : 2500);   // 成功短暂展示✓，失败保留状态更久
                         if (!fileOk) { isSending = false; startPolling(); return; }
-                        if (!text.trim()) {
-                            clearReply();
-                            isSending = false;
-                            startPolling();
-                            return;
-                        }
+                        if (!text.trim()) { clearReply(); isSending = false; startPolling(); return; }
                         sendTextMessage(text, function() { isSending = false; startPolling(); });
                     });
                 });
                 $('#upft').on('keydown', function(e) {
-                    if (e.key === 'Enter' && !e.shiftKey && !acMenu.classList.contains('active')) {
-                        e.preventDefault();
-                        sendBtn.click();
-                    }
+                    if (e.key === 'Enter' && !e.shiftKey && !acMenu.classList.contains('active')) { e.preventDefault(); sendBtn.click(); }
                 });
             }
-            $(document).on('click', '.cmd-btn', function() {
-                $('#upft').val('command: ' + $(this).data('cmd')).focus();
-            });
-
-            // ================================================================
-            //  终端反馈区（快捷指令左侧；发送消息时滑出，超时自动缩回；可拖动/隐藏）
-            // ================================================================
+            $(document).on('click', '.cmd-btn', function() { $('#upft').val('command: ' + $(this).data('cmd')).focus(); });
             const termPanel = document.getElementById('cmdTerminal');
             const termHeader = document.getElementById('termHeader');
             const termBody = document.getElementById('termBody');
@@ -1478,10 +1160,6 @@ function loadHtml2Canvas() {
             let termPinned = false;
             let termTimer = null;
             let termDragged = false;
-
-            // ---- 窄屏右栏抽屉 ----
-            // 宽屏（>1180px）右栏常驻、.rail-toggle 被 CSS 隐藏；
-            // 窄屏右栏是 off-canvas，由这个开关控制 .app-shell.rail-open。
             const railToggle = document.getElementById('railToggle');
             const appShell = document.querySelector('.app-shell');
             if (railToggle && appShell) {
@@ -1489,23 +1167,10 @@ function loadHtml2Canvas() {
                     appShell.classList.toggle('rail-open', open);
                     railToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
                 };
-                railToggle.addEventListener('click', function () {
-                    setRail(!appShell.classList.contains('rail-open'));
-                });
-                // 点遮罩关闭：.rail-open 时 ::after 就是那层遮罩
-                appShell.addEventListener('click', function (e) {
-                    if (!appShell.classList.contains('rail-open')) return;
-                    // 命中 appShell 自身 = 点在遮罩上（::after 不产生事件目标，
-                    // 事件会落到它下面的 appShell），点在 rail 内则不关
-                    if (e.target === appShell) setRail(false);
-                });
-                document.addEventListener('keydown', function (e) {
-                    if (e.key === 'Escape') setRail(false);
-                });
-                // 视口拉宽到常驻三栏时，清掉抽屉状态，免得下次变窄时残留打开
-                window.addEventListener('resize', function () {
-                    if (window.innerWidth > 1180) setRail(false);
-                });
+                railToggle.addEventListener('click', function () { setRail(!appShell.classList.contains('rail-open')); });
+                appShell.addEventListener('click', function (e) { if (!appShell.classList.contains('rail-open')) return; if (e.target === appShell) setRail(false); });
+                document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setRail(false); });
+                window.addEventListener('resize', function () { if (window.innerWidth > 1180) setRail(false); });
             }
             const roomRailToggle = document.getElementById('roomRailToggle');
             const setLeftRail = function (open) {
@@ -1515,39 +1180,23 @@ function loadHtml2Canvas() {
                 if (roomRailToggle) roomRailToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
             };
             if (roomRailToggle && appShell) {
-                roomRailToggle.addEventListener('click', function () {
-                    setLeftRail(!appShell.classList.contains('left-rail-open'));
-                });
-                appShell.addEventListener('click', function (e) {
-                    if (!appShell.classList.contains('left-rail-open')) return;
-                    if (e.target === appShell) setLeftRail(false);
-                });
-                document.addEventListener('keydown', function (e) {
-                    if (e.key === 'Escape') setLeftRail(false);
-                });
-                window.addEventListener('resize', function () {
-                    if (window.innerWidth > 1180) setLeftRail(false);
-                });
+                roomRailToggle.addEventListener('click', function () { setLeftRail(!appShell.classList.contains('left-rail-open')); });
+                appShell.addEventListener('click', function (e) { if (!appShell.classList.contains('left-rail-open')) return; if (e.target === appShell) setLeftRail(false); });
+                document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setLeftRail(false); });
+                window.addEventListener('resize', function () { if (window.innerWidth > 1180) setLeftRail(false); });
             }
-
             function termTime() {
                 const d = new Date();
                 const p = function (n) { return (n < 10 ? '0' : '') + n; };
                 return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
             }
-
             function termIsHidden() {
                 try { return localStorage.getItem('termHidden') === '1'; } catch (e) { return false; }
             }
-
             function termSetHidden(hidden) {
                 try { localStorage.setItem('termHidden', hidden ? '1' : '0'); } catch (e) {}
             }
-
-            function termSyncShowBtn() {
-                if (termShowBtn) termShowBtn.classList.toggle('visible', termIsHidden());
-            }
-
+            function termSyncShowBtn() { if (termShowBtn) termShowBtn.classList.toggle('visible', termIsHidden()); }
             function termLoadPos() {
                 if (!termPanel) return;
                 try {
@@ -1561,13 +1210,6 @@ function loadHtml2Canvas() {
                     termPanel.style.top = pos.top + 'px';
                 } catch (e) {}
             }
-
-            // 未被拖动过时，终端默认贴在「对话列右缘 + 16px」处。
-            // 不能靠 CSS 的 right 算：.app-shell 是居中的，右侧留白随视口宽度
-            // 变化（1440px 下约 81px、1920px 下约 321px），任何固定 right 值
-            // 都只会在某一个宽度上对。这里直接量实际几何，并随 resize 重算。
-            // 用独立的 term-auto 类而不是复用 .dragged —— .dragged 会连带关掉
-            // 滑入动画，而这里只是要接管 left/top 定位。
             function termPlaceDefault() {
                 if (!termPanel || termDragged) return;
                 const shell = document.querySelector('.app-shell');
@@ -1581,17 +1223,12 @@ function loadHtml2Canvas() {
                 termPanel.style.left = Math.max(8, Math.round(anchor.right - w - 16)) + 'px';
                 termPanel.style.top = Math.max(8, Math.round(anchor.top + anchor.height / 2 - h / 2)) + 'px';
             }
-
             function termSavePos() {
                 if (!termPanel || !termDragged) return;
                 try {
-                    localStorage.setItem('termPos', JSON.stringify({
-                        left: parseInt(termPanel.style.left, 10) || 0,
-                        top: parseInt(termPanel.style.top, 10) || 0,
-                    }));
+                    localStorage.setItem('termPos', JSON.stringify({ left: parseInt(termPanel.style.left, 10) || 0, top: parseInt(termPanel.style.top, 10) || 0, }));
                 } catch (e) {}
             }
-
             function termLog(type, text) {
                 if (!termBody) return;
                 const line = document.createElement('div');
@@ -1609,7 +1246,6 @@ function loadHtml2Canvas() {
                 termBody.scrollTop = termBody.scrollHeight;
                 termActivity();
             }
-
             function termActivity() {
                 if (!termPanel || termIsHidden()) return;
                 termPanel.classList.add('active');
@@ -1618,13 +1254,11 @@ function loadHtml2Canvas() {
                 const delay = parseInt(termRetractSel ? termRetractSel.value : '3000', 10) || 0;
                 if (!termPinned && delay > 0) termTimer = setTimeout(termHide, delay);
             }
-
             function termHide() {
                 if (!termPanel || termPinned) return;
                 termPanel.classList.remove('active');
                 termPanel.setAttribute('aria-hidden', 'true');
             }
-
             if (termPanel) {
                 try {
                     const savedRetract = localStorage.getItem('termRetract');
@@ -1646,10 +1280,7 @@ function loadHtml2Canvas() {
                     });
                 }
                 if (termClearBtn) {
-                    termClearBtn.addEventListener('click', function () {
-                        termBody.innerHTML = '';
-                        termActivity();
-                    });
+                    termClearBtn.addEventListener('click', function () { termBody.innerHTML = ''; termActivity(); });
                 }
                 if (termHideBtn) {
                     termHideBtn.addEventListener('click', function () {
@@ -1664,10 +1295,7 @@ function loadHtml2Canvas() {
                     termShowBtn.addEventListener('click', function () {
                         termSetHidden(false);
                         termPinned = true;
-                        if (termPinBtn) {
-                            termPinBtn.textContent = '取消固定';
-                            termPinBtn.classList.add('active');
-                        }
+                        if (termPinBtn) { termPinBtn.textContent = '取消固定'; termPinBtn.classList.add('active'); }
                         termActivity();
                         termSyncShowBtn();
                     });
@@ -1690,11 +1318,7 @@ function loadHtml2Canvas() {
                             const left = Math.max(minVisible - rect.width,
                                 Math.min(baseLeft + (ev.clientX - startX), vw - minVisible));
                             const top = Math.max(0, Math.min(baseTop + (ev.clientY - startY), vh - 40));
-                            if (!moved) {
-                                moved = true;
-                                termDragged = true;
-                                termPanel.classList.add('dragged', 'dragging');
-                            }
+                            if (!moved) { moved = true; termDragged = true; termPanel.classList.add('dragged', 'dragging'); }
                             termPanel.style.left = left + 'px';
                             termPanel.style.top = top + 'px';
                         };
@@ -1709,21 +1333,15 @@ function loadHtml2Canvas() {
                     });
                 }
                 termLoadPos();
-                // 没拖过就按实际几何自动摆位；用户拖过则 termLoadPos 已置
-                // termDragged，这里会直接返回，不覆盖用户的位置
                 termPlaceDefault();
-                if (!termDragged) {
-                    window.addEventListener('resize', termPlaceDefault);
-                }
+                if (!termDragged) { window.addEventListener('resize', termPlaceDefault); }
                 termSyncShowBtn();
             }
             const sessionAlert = document.getElementById('sessionAlert');
             const sessionGlitch = document.getElementById('sessionGlitch');
             document.getElementById('alertConfirmBtn').addEventListener('click', () => window.location.replace(BASE_PATH + '/'));
-
             function showSessionAlert() {
                 if (!sessionAlert.classList.contains('active')) {
-                    // 全屏故障动画：噪声与撕裂条覆盖包括弹窗在内的整个屏幕
                     if (sessionGlitch) {
                         sessionGlitch.classList.remove('active');
                         void sessionGlitch.offsetWidth;
@@ -1735,12 +1353,10 @@ function loadHtml2Canvas() {
                 }
             }
             startPolling();
-
             function login() { tc += 1; }
             let last_result = null;
             let lastMessageSignature = '';
             const BASE_TIMESTAMP = Date.UTC(2026, 1, 1, 16, 0, 0);
-
             function parseTimeToTimestamp(s) {
                 if (!s) return 0;
                 let p = s.split(':');
@@ -1750,9 +1366,7 @@ function loadHtml2Canvas() {
                     0);
                 return 0;
             }
-
             function getBeijingTimestamp(y, m, d, h, min) { return Date.UTC(y, m - 1, d, h - 8, min); }
-
             function formatTimeForSeparator(ts) {
                 if (!ts) return '';
                 let now = Date.now(),
@@ -1773,14 +1387,11 @@ function loadHtml2Canvas() {
                 return `${msgD.getUTCFullYear()}-${(msgD.getUTCMonth()+1).toString().padStart(2,'0')}-${msgD.getUTCDate().toString().padStart(2,'0')} ${h}:${m}`;
             }
             const TIME_THRESHOLD = 300;
-
-            // 统一把消息时间换算成毫秒：服务器 timestamp 为秒，历史解析为毫秒
             function messageMs(message) {
                 let ts = Number(message.timestamp);
                 if (!ts) ts = parseTimeToTimestamp(message.time) || 0;
                 return ts > 1e11 ? ts : ts * 1000;
             }
-
             function isResponseValid(text) {
                 if (!text) return false;
                 let lines = text.split('\n');
@@ -1788,14 +1399,10 @@ function loadHtml2Canvas() {
                 for (let i = 0; i < 4; i++) if (!lines[i].includes(' || ')) return false;
                 return true;
             }
-
-            // ---- 选择模式相关状态 ----
             let selectMode = false;
             let selectedIds = new Set(); // 存储选中消息的 id
             const messageCache = new Map();
             const renderedMsgIds = new Set();
-
-            // ---- 消息分段渲染状态 ----
             const SEGMENT_SIZE = 200;     // 每次渲染的最大消息条数
             const PAGE_LIMIT = 200;       // 服务端分页每页条数
             const POLL_OVERLAP = 30;      // 增量轮询时携带的重叠条数（同步最近窗口内的撤回/删除）
@@ -1805,39 +1412,18 @@ function loadHtml2Canvas() {
             let hasMore = false;          // 服务端是否还有更早的消息
             let totalMessages = 0;        // 服务端消息总数
             let pollingIncremental = false; // 首次全量加载完成后改用增量轮询
-
-            // ---- 获取消息的唯一 ID ----
             function getMsgId(user, content, time) {
-                // 用 btoa 编码，确保唯一性
                 const raw = user + '||' + content + '||' + time;
-                try {
-                    return btoa(encodeURIComponent(raw));
-                } catch (_) {
-                    return 'msg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-                }
+                try { return btoa(encodeURIComponent(raw)); } catch (_) { return 'msg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); }
             }
-
-            // ---- 更新选中计数 ----
             function updateSelectedCount() {
                 const count = selectedIds.size;
                 document.getElementById('selectedCount').textContent = '已选: ' + count + ' 条';
                 const genBtn = document.getElementById('generateShareBtn');
-                if (count > 0) {
-                    genBtn.disabled = false;
-                    genBtn.style.color = 'var(--fg-primary)';
-                } else {
-                    genBtn.disabled = true;
-                    genBtn.style.color = 'var(--fg-muted)';
-                }
+                if (count > 0) { genBtn.disabled = false; genBtn.style.color = 'var(--fg-primary)'; } else { genBtn.disabled = true; genBtn.style.color = 'var(--fg-muted)'; }
                 const cancelBtn = document.getElementById('cancelSelectBtn');
-                if (count > 0 && selectMode) {
-                    cancelBtn.style.display = 'inline-block';
-                } else {
-                    cancelBtn.style.display = 'none';
-                }
+                if (count > 0 && selectMode) { cancelBtn.style.display = 'inline-block'; } else { cancelBtn.style.display = 'none'; }
             }
-
-            // ---- 切换选择模式 ----
             function toggleSelectMode() {
                 selectMode = !selectMode;
                 const btn = document.getElementById('selectModeBtn');
@@ -1846,38 +1432,21 @@ function loadHtml2Canvas() {
                     btn.classList.add('active-mode');
                     btn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check-square"/></svg> 退出选择';
                     sd.classList.add('select-mode');
-                    // 取消选择按钮显示（如果有选中）
-                    if (selectedIds.size > 0) {
-                        document.getElementById('cancelSelectBtn').style.display = 'inline-block';
-                    }
+                    if (selectedIds.size > 0) { document.getElementById('cancelSelectBtn').style.display = 'inline-block'; }
                 } else {
                     btn.classList.remove('active-mode');
                     btn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check-square"/></svg> 选择消息';
                     sd.classList.remove('select-mode');
                     document.getElementById('cancelSelectBtn').style.display = 'none';
-                    // 不清除选中，但生成按钮状态更新
                 }
-                // 重新渲染消息以显示/隐藏 checkbox
-                // 但 update 会在下次轮询时自动刷新，这里强制刷新一次
-                // 但由于 update 会重新绘制，我们需要保留选中状态
-                // 直接调用 update 会触发网络请求，我们手动重绘已有数据
-                if (last_result) {
-                    renderMessages(last_result);
-                }
+                if (last_result) { renderMessages(last_result); }
                 updateSelectedCount();
             }
-
-            // ---- 取消所有选中 ----
             function clearSelected() {
                 selectedIds.clear();
                 updateSelectedCount();
-                // 重新渲染
-                if (last_result) {
-                    renderMessages(last_result);
-                }
+                if (last_result) { renderMessages(last_result); }
             }
-
-
             function normalizePayload(payload) {
                 if (typeof payload === 'string') {
                     try { payload = JSON.parse(payload); } catch (_) {
@@ -1916,7 +1485,6 @@ function loadHtml2Canvas() {
                     server_time: Number(payload.server_time || 0)
                 };
             }
-
             function inferClientMessageType(content, user) {
                 if (user === 'system' || content === 'clear') return 'system';
                 if (content.startsWith('::img::')) return 'image';
@@ -1925,25 +1493,19 @@ function loadHtml2Canvas() {
                 if (content.startsWith('::file::')) return 'file';
                 return 'text';
             }
-
             function attachmentName(message) {
                 const prefixes = ['::img::', '::wav::', '::emoji::', '::file::'];
                 const prefix = prefixes.find(value => message.content.startsWith(value));
                 return prefix ? message.content.slice(prefix.length).trim() : message.content;
             }
-
             function messageSummary(message) {
                 if (!message) return '';
                 if (message.recalled) return '消息已撤回';
                 if (['file', 'image', 'audio', 'emoji'].includes(message.type)) return attachmentName(message);
                 return message.content.replace(/\s+/g, ' ').trim();
             }
-
             function appendMentionText(parent, text, isOwn) {
-                if (isOwn || !currentUser) {
-                    parent.appendChild(document.createTextNode(text));
-                    return;
-                }
+                if (isOwn || !currentUser) { parent.appendChild(document.createTextNode(text)); return; }
                 const escapedUser = currentUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const pattern = new RegExp('(@' + escapedUser + ')(?![\\w\\u4e00-\\u9fff])', 'g');
                 let cursor = 0, match;
@@ -1957,16 +1519,12 @@ function loadHtml2Canvas() {
                 }
                 parent.appendChild(document.createTextNode(text.slice(cursor)));
             }
-
             function appendRichText(parent, raw, isOwn) {
                 const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"'，。！？、]+/gi;
                 let cursor = 0, match;
                 while ((match = urlPattern.exec(raw))) {
                     let value = match[0], trailing = '';
-                    while (/[.,!?;:)}\]，。！？、]$/.test(value)) {
-                        trailing = value.slice(-1) + trailing;
-                        value = value.slice(0, -1);
-                    }
+                    while (/[.,!?;:)}\]，。！？、]$/.test(value)) { trailing = value.slice(-1) + trailing; value = value.slice(0, -1); }
                     appendMentionText(parent, raw.slice(cursor, match.index), isOwn);
                     const href = /^www\./i.test(value) ? 'http://' + value : value;
                     const isPure = !raw.slice(0, match.index).trim() && !raw.slice(match.index + match[0].length).trim();
@@ -1977,37 +1535,21 @@ function loadHtml2Canvas() {
                 }
                 appendMentionText(parent, raw.slice(cursor), isOwn);
             }
-
-            // 插件渲染钩子：__chatterRenderHooks 数组由插件 JS 在 chat.js 之前注册，
-            // 钩子签名 (bubble, message, payload)，返回 true 表示已接管气泡内容
             function callRenderHooks(bubble, message, payload) {
                 const hooks = window.__chatterRenderHooks;
                 if (!Array.isArray(hooks) || hooks.length === 0) return false;
                 let handled = false;
                 for (let i = 0; i < hooks.length; i++) {
-                    try {
-                        if (hooks[i](bubble, message, payload) === true) handled = true;
-                    } catch (_) {}
+                    try { if (hooks[i](bubble, message, payload) === true) handled = true; } catch (_) {}
                 }
                 return handled;
             }
-
             function isLikelyImageUrl(value) {
-                try {
-                    const url = new URL(value);
-                    return /\.(?:png|jpe?g|gif|bmp|webp|svg|ico)(?:$|[?#])/i.test(url.pathname);
-                } catch (_) {
-                    return false;
-                }
+                try { const url = new URL(value); return /\.(?:png|jpe?g|gif|bmp|webp|svg|ico)(?:$|[?#])/i.test(url.pathname); } catch (_) { return false; }
             }
-
             function imageFilenameFromUrl(value) {
-                try {
-                    const name = new URL(value).pathname.split('/').pop();
-                    return name || 'image';
-                } catch (_) { return 'image'; }
+                try { const name = new URL(value).pathname.split('/').pop(); return name || 'image'; } catch (_) { return 'image'; }
             }
-
             function createExternalLink(url, label) {
                 const link = document.createElement('a');
                 link.className = 'rich-link';
@@ -2017,7 +1559,6 @@ function loadHtml2Canvas() {
                 link.textContent = label;
                 return link;
             }
-
             function createRemoteImageLink(url) {
                 const link = document.createElement('a');
                 link.href = 'javascript:void(0)';
@@ -2031,7 +1572,6 @@ function loadHtml2Canvas() {
                 link.appendChild(image);
                 return link;
             }
-
             function appendAttachment(parent, message) {
                 const filename = attachmentName(message);
                 if (message.type === 'image') {
@@ -2085,13 +1625,9 @@ function loadHtml2Canvas() {
                     parent.appendChild(link);
                 }
             }
-
             function bindMessageLinks() {
                 document.querySelectorAll('#message-list .file-link').forEach(link => {
-                    link.addEventListener('click', event => {
-                        event.preventDefault();
-                        openFileWindow(link.dataset.url, link.dataset.filename, link.dataset.fileHash);
-                    });
+                    link.addEventListener('click', event => { event.preventDefault(); openFileWindow(link.dataset.url, link.dataset.filename, link.dataset.fileHash); });
                 });
                 document.querySelectorAll('#message-list .image-preview-link').forEach(link => {
                     link.addEventListener('click', event => {
@@ -2099,24 +1635,16 @@ function loadHtml2Canvas() {
                         openFileWindow(link.dataset.src, link.dataset.filename || imageFilenameFromUrl(link.dataset.src));
                     });
                 });
-                document.querySelectorAll('#message-list .reply-reference').forEach(reference => {
-                    reference.addEventListener('click', () => scrollToMessage(reference.dataset.target));
-                });
+                document.querySelectorAll('#message-list .reply-reference').forEach(reference => { reference.addEventListener('click', () => scrollToMessage(reference.dataset.target)); });
             }
-
-            // #sd 设置了 scroll-behavior: smooth，直接赋 scrollTop 会动画滚动；
-            // 若期间被重渲染打断则停在半路且不再重试。这里临时关闭平滑做瞬时定位。
             function setScrollTopInstant(scroll, top) {
                 const prev = scroll.style.scrollBehavior;
                 scroll.style.scrollBehavior = 'auto';
                 scroll.scrollTop = top;
                 scroll.style.scrollBehavior = prev;
             }
-
             function mergeMessages(base, payload) {
                 if (!base || !base.messages) return payload;
-                // 锚点本身不会被服务器重发（after 为严格之后），
-                // 因此保留数量不能把锚点算进重叠；列表不足重叠大小时全保留，靠去重吸收重叠
                 const len = base.messages.length;
                 const keepCount = len > POLL_OVERLAP ? len - POLL_OVERLAP : len;
                 const merged = base.messages.slice(0, keepCount);
@@ -2124,26 +1652,19 @@ function loadHtml2Canvas() {
                 payload.messages.forEach(m => {
                     if (!seen.has(m.id)) { merged.push(m); seen.add(m.id); }
                 });
-                return Object.assign({}, payload, {
-                    messages: merged,
-                    current_user: payload.current_user || base.current_user
-                });
+                return Object.assign({}, payload, { messages: merged, current_user: payload.current_user || base.current_user });
             }
-
             function loadMoreMessages() {
                 if (loadMoreInFlight) return;
                 const payload = last_result && normalizePayload(last_result);
                 if (!payload || !payload.messages.length) return;
                 if (!hasMore) {
-                    // 服务端已无更早数据：仅在本机扩大渲染窗口
                     loadMoreInFlight = true;
                     try {
                         windowStart = Math.max(0, windowStart - SEGMENT_SIZE);
                         suppressStickNextRender = true;
                         renderMessages(payload);
-                    } finally {
-                        loadMoreInFlight = false;
-                    }
+                    } finally { loadMoreInFlight = false; }
                     return;
                 }
                 const reqRoomId = currentRoomId;
@@ -2159,11 +1680,7 @@ function loadHtml2Canvas() {
                         if (!page || !Array.isArray(page.messages)) return;
                         const seen = new Set(payload.messages.map(m => m.id));
                         const older = page.messages.filter(m => !seen.has(m.id));
-                        const merged = Object.assign({}, payload, {
-                            messages: older.concat(payload.messages),
-                            has_more: Boolean(body.has_more),
-                            total: Number(body.total || 0)
-                        });
+                        const merged = Object.assign({}, payload, { messages: older.concat(payload.messages), has_more: Boolean(body.has_more), total: Number(body.total || 0) });
                         hasMore = Boolean(body.has_more);
                         totalMessages = Number(body.total || 0);
                         suppressStickNextRender = true;
@@ -2175,7 +1692,6 @@ function loadHtml2Canvas() {
                     complete: function() { loadMoreInFlight = false; }
                 });
             }
-
             function renderMessages(result) {
                 const payload = normalizePayload(result);
                 if (!payload) return;
@@ -2189,11 +1705,7 @@ function loadHtml2Canvas() {
                 const shouldStick = !suppressStickNextRender && atBottom;
                 suppressStickNextRender = false;
                 const total = payload.messages.length;
-                if (shouldStick) {
-                    windowStart = Math.max(0, total - SEGMENT_SIZE);
-                } else {
-                    windowStart = Math.min(windowStart, Math.max(0, total - SEGMENT_SIZE));
-                }
+                if (shouldStick) { windowStart = Math.max(0, total - SEGMENT_SIZE); } else { windowStart = Math.min(windowStart, Math.max(0, total - SEGMENT_SIZE)); }
                 list.replaceChildren();
                 const remainingServer = hasMore ? Math.max(0, totalMessages - payload.messages.length) : 0;
                 if (windowStart > 0 || remainingServer > 0) {
@@ -2222,7 +1734,6 @@ function loadHtml2Canvas() {
                         list.appendChild(separator);
                     }
                     lastTimestamp = timestamp || lastTimestamp;
-
                     const li = document.createElement('li');
                     li.dataset.msgId = message.id;
                     const isNewMessage = previousIds.size > 0 && !previousIds.has(message.id);
@@ -2263,14 +1774,7 @@ function loadHtml2Canvas() {
                         fwd.textContent = '转发自 ' + fromRoom + (fromUser ? ' · ' + fromUser : '');
                         bubble.appendChild(fwd);
                     }
-                    if (message.recalled) {
-                        bubble.classList.add('recalled-bubble');
-                        bubble.textContent = '消息已撤回';
-                    } else if (['file', 'image', 'audio', 'emoji'].includes(message.type)) {
-                        appendAttachment(bubble, message);
-                    } else if (!callRenderHooks(bubble, message, payload)) {
-                        appendRichText(bubble, message.content, isOwn);
-                    }
+                    if (message.recalled) { bubble.classList.add('recalled-bubble'); bubble.textContent = '消息已撤回'; } else if (['file', 'image', 'audio', 'emoji'].includes(message.type)) { appendAttachment(bubble, message); } else if (!callRenderHooks(bubble, message, payload)) { appendRichText(bubble, message.content, isOwn); }
                     content.appendChild(bubble);
                     if (message.reply_to) {
                         const target = messageCache.get(message.reply_to);
@@ -2298,9 +1802,7 @@ function loadHtml2Canvas() {
                         checkboxWrap.appendChild(checkbox);
                         if (isOwn) { li.append(content, checkboxWrap); }
                         else { li.append(checkboxWrap, avatar, content); }
-                    } else {
-                        li.append(avatar, content);
-                    }
+                    } else { li.append(avatar, content); }
                     list.appendChild(li);
                 });
                 renderedMsgIds.clear();
@@ -2309,19 +1811,11 @@ function loadHtml2Canvas() {
                 updateSelectedCount();
                 if (shouldStick) {
                     setScrollTopInstant(scroll, scroll.scrollHeight);
-                    // 图片/字体/时间分隔线等异步内容加载会使列表增高；
-                    // 阈值过大（200px）会在底部留下几十像素缝隙，且后续轮询不再判定为贴底，收紧为 4px
                     requestAnimationFrame(() => {
-                        if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 4) {
-                            setScrollTopInstant(scroll, scroll.scrollHeight);
-                        }
+                        if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 4) { setScrollTopInstant(scroll, scroll.scrollHeight); }
                     });
-                } else {
-                    setScrollTopInstant(scroll, prevScrollTop + (scroll.scrollHeight - prevScrollHeight));
-                }
+                } else { setScrollTopInstant(scroll, prevScrollTop + (scroll.scrollHeight - prevScrollHeight)); }
             }
-
-            // 发送成功后实时回显到聊天列表（无需等下一次轮询）
             function echoSentMessage(message) {
                 if (!message || !message.id) return;
                 if (message.room_id && message.room_id !== currentRoomId) return;
@@ -2333,24 +1827,16 @@ function loadHtml2Canvas() {
                     : { messages: [message] };
                 renderMessages(payload);
             }
-
-            // ---- 更新函数：JSON 协议，保留旧四行响应的兼容解析 ----
             function update() {
                 if (!sessionValid) return;
                 const reqRoomId = currentRoomId;
                 const data = { username: currentUser, update: upd, room_id: reqRoomId };
                 if (pollingIncremental) {
                     const list = last_result && last_result.messages;
-                    // after 为严格之后：锚点前移一位，让返回的重叠恰好覆盖 POLL_OVERLAP 条
                     const anchor = list && list.length > POLL_OVERLAP
                         ? list[list.length - POLL_OVERLAP - 1].id
                         : (list && list.length ? list[0].id : null);
-                    if (anchor) {
-                        data.limit = PAGE_LIMIT;
-                        data.after = anchor;
-                    } else {
-                        pollingIncremental = false;
-                    }
+                    if (anchor) { data.limit = PAGE_LIMIT; data.after = anchor; } else { pollingIncremental = false; }
                 }
                 $.ajax({
                     url: u('/chattss'),
@@ -2365,7 +1851,6 @@ function loadHtml2Canvas() {
                         if (payload.server_time) clockOffset = payload.server_time * 1000 - Date.now();
                         setMuteState(payload.muted_until, payload.server_time);
                         const incremental = pollingIncremental;
-                        // 数据被清空/删除（总数小于已加载条数）：丢弃缓存全量重取
                         if (incremental && Number(body.total || 0) < (last_result && last_result.messages.length || 0)) {
                             pollingIncremental = false;
                             last_result = null;
@@ -2374,43 +1859,27 @@ function loadHtml2Canvas() {
                             return;
                         }
                         const merged = incremental ? mergeMessages(last_result, payload) : payload;
-                        // has_more 仅在全量（默认）拉取时有意义；增量轮询不覆盖它
                         if (!incremental) hasMore = Boolean(body.has_more);
                         totalMessages = Number(body.total || 0);
                         notifyNewMentions(merged.messages);
                         const signature = JSON.stringify({ messages: merged.messages, muted_until: payload.muted_until });
                         last_result = merged;
                         pollingIncremental = true;
-                        if (signature !== lastMessageSignature) {
-                            lastMessageSignature = signature;
-                            renderMessages(merged);
-                        }
+                        if (signature !== lastMessageSignature) { lastMessageSignature = signature; renderMessages(merged); }
                         const latest = merged.messages && merged.messages.length ? merged.messages[merged.messages.length - 1] : null;
                         markRoomSeen(reqRoomId, latest ? latest.timestamp : 0);
                     },
                     error: function(xhr) {
-                        if (xhr.status === 401) {
-                            showSessionAlert();
-                        } else if (xhr.status === 403) {
-                            if (currentRoomId !== 'public') {
-                                switchRoom('public');
-                                fetchRooms();
-                            } else {
-                                showSessionAlert();
-                            }
+                        if (xhr.status === 401) { showSessionAlert(); } else if (xhr.status === 403) {
+                            if (currentRoomId !== 'public') { switchRoom('public'); fetchRooms(); } else { showSessionAlert(); }
                         }
                     }
                 });
-
-                // 在线用户
                 let xhr2 = new XMLHttpRequest();
                 xhr2.onreadystatechange = function() {
                     if (xhr2.readyState == 4) {
                         let os = xhr2.responseText.trim();
-                        if (os !== lastOnlineUsersStr) {
-                            lastOnlineUsersStr = os;
-                            updateOnlineTags(os);
-                        }
+                        if (os !== lastOnlineUsersStr) { lastOnlineUsersStr = os; updateOnlineTags(os); }
                     }
                 };
                 xhr2.open('post', 'get_online', true);
@@ -2418,17 +1887,13 @@ function loadHtml2Canvas() {
                 xhr2.send('username=' + currentUser + '&update=' + upd);
                 if (typeof fetchRooms === 'function') fetchRooms();
             }
-
             function updateOnlineTags(str) {
                 let c = document.getElementById('userTags');
                 if (!c) return;
                 let users = str.split(',').filter(u => u.trim() !== '');
                 onlineUserSet = new Set(users);
                 if (typeof renderRoomRail === 'function') renderRoomRail();
-                if (users.length === 0 || (users.length === 1 && users[0] === currentUser)) {
-                    c.innerHTML = '<span class="alone-message">只有你在线</span>';
-                    return;
-                }
+                if (users.length === 0 || (users.length === 1 && users[0] === currentUser)) { c.innerHTML = '<span class="alone-message">只有你在线</span>'; return; }
                 let h = '';
                 users.forEach(u => {
                     let s = (u === currentUser);
@@ -2437,12 +1902,10 @@ function loadHtml2Canvas() {
                 });
                 c.innerHTML = h;
             }
-
             function hideActionMenus() {
                 document.getElementById('messageMenu').classList.remove('active');
                 document.getElementById('avatarMenu').classList.remove('active');
             }
-
             function positionActionMenu(menu, x, y) {
                 menu.classList.add('active');
                 const rect = menu.getBoundingClientRect();
@@ -2450,12 +1913,10 @@ function loadHtml2Canvas() {
                 menu.style.left = Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin)) + 'px';
                 menu.style.top = Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin)) + 'px';
             }
-
             let contextMessage = null;
             let contextUser = null;
             let contextMdAction = null;
             let dialogCallback = null;
-
             function openActionDialog(title, message, callback) {
                 document.getElementById('actionDialogTitle').textContent = title;
                 document.getElementById('actionDialogMessage').textContent = message;
@@ -2464,7 +1925,6 @@ function loadHtml2Canvas() {
                 dialog.classList.add('active');
                 dialog.setAttribute('aria-hidden', 'false');
             }
-
             function closeActionDialog() {
                 const dialog = document.getElementById('actionDialog');
                 dialog.classList.remove('active');
@@ -2472,15 +1932,8 @@ function loadHtml2Canvas() {
                 dialogCallback = null;
             }
             document.getElementById('actionDialogCancel').addEventListener('click', closeActionDialog);
-            document.getElementById('actionDialogConfirm').addEventListener('click', () => {
-                const callback = dialogCallback;
-                closeActionDialog();
-                if (callback) callback();
-            });
-            document.getElementById('actionDialog').addEventListener('click', event => {
-                if (event.target.id === 'actionDialog') closeActionDialog();
-            });
-
+            document.getElementById('actionDialogConfirm').addEventListener('click', () => { const callback = dialogCallback; closeActionDialog(); if (callback) callback(); });
+            document.getElementById('actionDialog').addEventListener('click', event => { if (event.target.id === 'actionDialog') closeActionDialog(); });
             async function postAction(url, body) {
                 body = Object.assign({}, body, { username: currentUser, update: upd });
                 const response = await fetch(url, {
@@ -2490,29 +1943,22 @@ function loadHtml2Canvas() {
                 });
                 let result = {};
                 try { result = await response.json(); } catch (_) {}
-                if (!response.ok) {
-                    if (result.muted_until) setMuteState(result.muted_until);
-                    throw new Error(result.error || '操作失败');
-                }
+                if (!response.ok) { if (result.muted_until) setMuteState(result.muted_until); throw new Error(result.error || '操作失败'); }
                 return result;
             }
-
             function copyMessage(message) {
                 const text = ['file', 'image', 'audio', 'emoji'].includes(message.type) ? attachmentName(message) : message.content;
                 copyToClipboard(text).then(showCopyToast).catch(() => alert('复制失败'));
             }
-
             function attachmentDownloadUrl(message) {
                 if (!['file', 'image', 'audio'].includes(message.type)) return null;
                 return uploadUrl(attachmentName(message));
             }
-
             function copyAttachmentLink(message) {
                 const url = attachmentDownloadUrl(message);
                 if (!url) return;
                 copyToClipboard(location.origin + url).then(showCopyToast).catch(() => alert('复制失败'));
             }
-
             function recallContextMessage() {
                 if (!contextMessage) return;
                 const message = contextMessage;
@@ -2523,7 +1969,6 @@ function loadHtml2Canvas() {
                         .catch(error => alert(error.message));
                 });
             }
-
             function openMessageMenu(message, x, y) {
                 if (!message || message.type === 'system' || message.recalled) return;
                 contextMessage = message;
@@ -2534,7 +1979,6 @@ function loadHtml2Canvas() {
                 recallButton.style.display = can('message.recall.any') || isCurrentGroupAdmin() || message.user === currentUser ? 'block' : 'none';
                 const copyLinkButton = menu.querySelector('[data-action="copy-link"]');
                 copyLinkButton.style.display = ['file', 'image', 'audio'].includes(message.type) ? 'block' : 'none';
-                // 插件菜单项：markdown 插件提供「显示原文/显示Markdown」切换
                 const mdButton = menu.querySelector('[data-action="md-toggle"]');
                 const pluginEntry = pluginMessageMenuEntry(message);
                 contextMdAction = pluginEntry ? pluginEntry.action : null;
@@ -2544,21 +1988,14 @@ function loadHtml2Canvas() {
                 }
                 positionActionMenu(menu, x, y);
             }
-
-            // 插件可在 window.__chatterMessageMenu 注册菜单项提供器：
-            // 函数签名 (message) => { label, action } | null
             function pluginMessageMenuEntry(message) {
                 const providers = window.__chatterMessageMenu;
                 if (!Array.isArray(providers) || providers.length === 0) return null;
                 for (let i = 0; i < providers.length; i++) {
-                    try {
-                        const entry = providers[i](message);
-                        if (entry) return entry;
-                    } catch (_) {}
+                    try { const entry = providers[i](message); if (entry) return entry; } catch (_) {}
                 }
                 return null;
             }
-
             function openAvatarMenu(username, x, y) {
                 if (!username || username === currentUser) return;
                 const muteVisible = can('moderation.mute');
@@ -2570,33 +2007,12 @@ function loadHtml2Canvas() {
                 hideActionMenus();
                 positionActionMenu(document.getElementById('avatarMenu'), x, y);
             }
-
             document.getElementById('messageMenu').addEventListener('click', event => {
                 const button = event.target.closest('button[data-action]');
                 if (!button || !contextMessage) return;
                 const action = button.dataset.action;
-                if (action === 'reply') {
-                    setReplyTarget(contextMessage);
-                    hideActionMenus();
-                } else if (action === 'forward') {
-                    const targetMsg = contextMessage;
-                    hideActionMenus();
-                    openForwardWindow(targetMsg);
-                } else if (action === 'copy') {
-                    copyMessage(contextMessage);
-                    hideActionMenus();
-                } else if (action === 'copy-link') {
-                    copyAttachmentLink(contextMessage);
-                    hideActionMenus();
-                } else if (action === 'recall') {
-                    recallContextMessage();
-                } else if (action === 'md-toggle') {
-                    const mdAction = contextMdAction;
-                    hideActionMenus();
-                    if (mdAction) mdAction();
-                }
+                if (action === 'reply') { setReplyTarget(contextMessage); hideActionMenus(); } else if (action === 'forward') { const targetMsg = contextMessage; hideActionMenus(); openForwardWindow(targetMsg); } else if (action === 'copy') { copyMessage(contextMessage); hideActionMenus(); } else if (action === 'copy-link') { copyAttachmentLink(contextMessage); hideActionMenus(); } else if (action === 'recall') { recallContextMessage(); } else if (action === 'md-toggle') { const mdAction = contextMdAction; hideActionMenus(); if (mdAction) mdAction(); }
             });
-
             document.getElementById('avatarMenu').addEventListener('click', event => {
                 const button = event.target.closest('button[data-action]');
                 if (!button) return;
@@ -2604,18 +2020,11 @@ function loadHtml2Canvas() {
                 const username = contextUser;
                 if (!username) return;
                 hideActionMenus();
-                if (action === 'dm') {
-                    openOrStartDm(username);
-                } else if (action === 'mention') {
-                    appendMention(username);
-                } else if (action === 'mute') {
+                if (action === 'dm') { openOrStartDm(username); } else if (action === 'mention') { appendMention(username); } else if (action === 'mute') {
                     const answer = window.prompt('禁言时长（1-86400 秒）', '60');
                     if (answer === null) return;
                     const duration = Number.parseInt(answer, 10);
-                    if (!Number.isInteger(duration) || duration < 1 || duration > 86400) {
-                        alert('禁言时长必须为 1-86400 秒');
-                        return;
-                    }
+                    if (!Number.isInteger(duration) || duration < 1 || duration > 86400) { alert('禁言时长必须为 1-86400 秒'); return; }
                     postAction(u('/api/mute'), { target: username, duration })
                         .then(update)
                         .catch(error => alert(error.message));
@@ -2627,21 +2036,13 @@ function loadHtml2Canvas() {
                     });
                 }
             });
-
-            document.addEventListener('click', event => {
-                if (!event.target.closest('.message-menu') && !event.target.closest('.avatar-menu')) hideActionMenus();
-            });
+            document.addEventListener('click', event => { if (!event.target.closest('.message-menu') && !event.target.closest('.avatar-menu')) hideActionMenus(); });
             window.addEventListener('resize', hideActionMenus);
             window.addEventListener('scroll', hideActionMenus, true);
-
             const messageList = document.getElementById('message-list');
             let longPressTimer = null;
             let longPressStart = null;
-            function cancelLongPress() {
-                if (longPressTimer) clearTimeout(longPressTimer);
-                longPressTimer = null;
-                longPressStart = null;
-            }
+            function cancelLongPress() { if (longPressTimer) clearTimeout(longPressTimer); longPressTimer = null; longPressStart = null; }
             function openPointerMenu(event) {
                 const bubble = event.target.closest('.message-bubble');
                 const avatar = event.target.closest('.msg-avatar');
@@ -2671,17 +2072,13 @@ function loadHtml2Canvas() {
                 const target = event.target.closest('.message-bubble, .msg-avatar');
                 if (!target) return;
                 longPressStart = { x: event.clientX, y: event.clientY };
-                longPressTimer = setTimeout(() => {
-                    openPointerMenu(event);
-                    longPressTimer = null;
-                }, 550);
+                longPressTimer = setTimeout(() => { openPointerMenu(event); longPressTimer = null; }, 550);
             });
             messageList.addEventListener('pointermove', event => {
                 if (!longPressStart) return;
                 if (Math.hypot(event.clientX - longPressStart.x, event.clientY - longPressStart.y) > 12) cancelLongPress();
             });
             ['pointerup', 'pointercancel', 'pointerleave'].forEach(type => messageList.addEventListener(type, cancelLongPress));
-
             function scrollToMessage(messageId) {
                 const element = Array.from(document.querySelectorAll('#message-list li[data-msg-id]')).find(item => item.dataset.msgId === messageId);
                 if (!element) return;
@@ -2691,28 +2088,14 @@ function loadHtml2Canvas() {
                 element.classList.add('message-highlight');
                 setTimeout(() => element.classList.remove('message-highlight'), 1900);
             }
-
-            // ================================================================
-            //  10. 分享工具栏事件绑定
-            // ================================================================
             document.getElementById('selectModeBtn').addEventListener('click', toggleSelectMode);
-
             document.getElementById('cancelSelectBtn').addEventListener('click', function() {
                 clearSelected();
-                // 如果选中数为0，隐藏取消按钮
-                if (selectedIds.size === 0) {
-                    this.style.display = 'none';
-                }
+                if (selectedIds.size === 0) { this.style.display = 'none'; }
                 updateSelectedCount();
             });
-
-            // ---- 生成分享图片 ----
             document.getElementById('generateShareBtn').addEventListener('click', async function() {
-                if (selectedIds.size === 0) {
-                    alert('请至少选择一条消息');
-                    return;
-                }
-                // 收集选中的消息数据
+                if (selectedIds.size === 0) { alert('请至少选择一条消息'); return; }
                 const selectedMsgs = [];
                 if (last_result && Array.isArray(last_result.messages)) {
                     last_result.messages.forEach(message => {
@@ -2730,39 +2113,18 @@ function loadHtml2Canvas() {
                         }
                     });
                 }
-                if (selectedMsgs.length === 0) {
-                    alert('未找到选中的消息，请重新选择');
-                    return;
-                }
-                // 按需拉取 html2canvas（第三方 CDN，可能失败；页面其余功能不依赖它）
-                try {
-                    await loadHtml2Canvas();
-                } catch (err) {
-                    alert('截图组件加载失败，请检查网络后重试');
-                    return;
-                }
-                // 按时间排序（时间字符串排序可能不准确，但大致可用）
-                // 由于时间格式是 "HH:MM:SS" 或 "Y-M-D H:M"，直接字符串排序大致可用
-                // 更准确：用 parseTimeToTimestamp
-                selectedMsgs.sort((a, b) => {
-                    const ta = parseTimeToTimestamp(a.time);
-                    const tb = parseTimeToTimestamp(b.time);
-                    return ta - tb;
-                });
-
-                // 创建预览窗口
+                if (selectedMsgs.length === 0) { alert('未找到选中的消息，请重新选择'); return; }
+                try { await loadHtml2Canvas(); } catch (err) { alert('截图组件加载失败，请检查网络后重试'); return; }
+                selectedMsgs.sort((a, b) => { const ta = parseTimeToTimestamp(a.time); const tb = parseTimeToTimestamp(b.time); return ta - tb; });
                 const previewWin = createDraggableWindow('<svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg> 分享预览', '', false);
                 const contentArea = previewWin.querySelector('.window-content');
                 contentArea.style.padding = '0';
                 contentArea.style.background = 'var(--preview-bg)';
                 contentArea.style.maxHeight = '70vh';
-
-                // 构建预览 HTML
                 let previewHtml = `<div class="share-preview-container" id="sharePreviewContainer">`;
                 previewHtml +=
                     `<div class="preview-header"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg> syh's chatter · 分享 <svg class="icon" aria-hidden="true"><use href="#i-star"/></svg></div>`;
                 previewHtml += `<div id="previewMessages">`;
-
                 selectedMsgs.forEach((msg, idx) => {
                     const isOwn = (msg.user === currentUser);
                     const avatar = msg.user.charAt(0).toUpperCase();
@@ -2789,9 +2151,7 @@ function loadHtml2Canvas() {
                         contentHtml =
                             `<img src="${u('/chat/emoji/static/')}${msg.user}/${emojiName}" class="emoji-inline" style="max-width:120px; max-height:120px; width:auto; height:auto;" onerror="this.parentElement.innerHTML='<span style=\\'color:var(--fg-muted);\\'>表情包加载失败</span>'">`;
                         single = (raw.trim() === '::emoji::' + emojiName);
-                    } else {
-                        contentHtml = highlightMentionIfNeeded(raw, isOwn);
-                    }
+                    } else { contentHtml = highlightMentionIfNeeded(raw, isOwn); }
                     const bubbleClass = 'preview-bubble' + (single ? ' single-attachment' : '');
                     previewHtml += `
                         <div class="preview-message">
@@ -2803,31 +2163,17 @@ function loadHtml2Canvas() {
                         </div>
                     `;
                 });
-
                 previewHtml += `</div>`;
                 previewHtml +=
                     `<div class="share-preview-footer"><button class="share-btn primary" id="downloadShareImgBtn"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> 下载图片</button><button class="share-btn" id="closePreviewBtn">关闭</button></div>`;
                 previewHtml += `</div>`;
                 contentArea.innerHTML = previewHtml;
-
-                // 关闭预览
-                previewWin.querySelector('#closePreviewBtn').addEventListener('click', () => {
-                    closeDraggableWindow(previewWin);
-                });
-
-                // 下载图片
+                previewWin.querySelector('#closePreviewBtn').addEventListener('click', () => { closeDraggableWindow(previewWin); });
                 previewWin.querySelector('#downloadShareImgBtn').addEventListener('click', function() {
                     const container = document.getElementById('sharePreviewContainer');
-                    if (!container) {
-                        alert('预览容器未找到');
-                        return;
-                    }
-
-                    // 1. 克隆容器，避免滚动干扰
+                    if (!container) { alert('预览容器未找到'); return; }
                     const clone = container.cloneNode(true);
                     const computedStyle = getComputedStyle(container);
-
-                    // 2. 设置克隆样式：完全展开，无滚动，固定定位（离开屏幕）
                     clone.style.position = 'fixed';
                     clone.style.left = '-9999px';
                     clone.style.top = '0';
@@ -2836,16 +2182,8 @@ function loadHtml2Canvas() {
                     clone.style.maxHeight = 'none';
                     clone.style.overflow = 'visible';
                     clone.style.background = computedStyle.backgroundColor || '#1a1a1a';
-                    // 强制所有子元素展开
-                    clone.querySelectorAll('*').forEach(el => {
-                        el.style.maxHeight = 'none';
-                        el.style.overflow = 'visible';
-                    });
-
-                    // 3. 添加到 body
+                    clone.querySelectorAll('*').forEach(el => { el.style.maxHeight = 'none'; el.style.overflow = 'visible'; });
                     document.body.appendChild(clone);
-
-                    // 4. 等待一帧后截图
                     requestAnimationFrame(() => {
                         html2canvas(clone, {
                             scale: 2,
@@ -2857,7 +2195,6 @@ function loadHtml2Canvas() {
                             height: clone.scrollHeight,
                         }).then(canvas => {
                             document.body.removeChild(clone); // 清理克隆
-                            // 下载图片
                             const link = document.createElement('a');
                             link.download = 'chatter_share_' + Date.now() + '.png';
                             link.href = canvas.toDataURL('image/png');
@@ -2865,30 +2202,16 @@ function loadHtml2Canvas() {
                             link.click();
                             document.body.removeChild(link);
                             showCopyToast();
-                        }).catch(err => {
-                            document.body.removeChild(clone);
-                            console.error('截图失败:', err);
-                            alert('生成图片失败: ' + err.message);
-                        });
+                        }).catch(err => { document.body.removeChild(clone); console.error('截图失败:', err); alert('生成图片失败: ' + err.message); });
                     });
                 });
-
-                // 窗口关闭时清理
                 const origClose = previewWin.querySelector('.close-window-btn');
-                origClose.addEventListener('click', () => {
-                    closeDraggableWindow(previewWin);
-                });
+                origClose.addEventListener('click', () => { closeDraggableWindow(previewWin); });
             });
-
-            // 文本文件发送（原有）
             const textFileSendBtn = document.getElementById('textFileSendBtn');
             if (textFileSendBtn) textFileSendBtn.addEventListener('click', openTextFileSendWindow);
-
             function openTextFileSendWindow() {
-                if (openWindows['textfile-send']) {
-                    focusWindow(openWindows['textfile-send']);
-                    return;
-                }
+                if (openWindows['textfile-send']) { focusWindow(openWindows['textfile-send']); return; }
                 const w = createDraggableWindow('发送文本文件', '', false, 'textfile-send');
                 const c = w.querySelector('.window-content');
                 c.innerHTML =
@@ -2921,25 +2244,13 @@ function loadHtml2Canvas() {
                     });
                 });
             }
-
-            // ================================================================
-            //  10.5 管理面板（Phase 6）：adminEntryBtn -> 弹窗加载 admin_content
-            // ================================================================
             const adminEntryBtn = document.getElementById('adminEntryBtn');
             if (adminEntryBtn) adminEntryBtn.addEventListener('click', openAdminPanel);
-
             function openAdminPanel() {
-                if (openWindows['admin']) {
-                    focusWindow(openWindows['admin']);
-                    return;
-                }
+                if (openWindows['admin']) { focusWindow(openWindows['admin']); return; }
                 const w = createDraggableWindow('<svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> 管理面板', '<div class="admin-loading">加载中...</div>', false, 'admin');
                 w.style.width = '900px';
                 w.style.height = 'min(600px, 72vh)';   // 固定窗口高度，管理面板撑满
-                // createDraggableWindow 是按默认 600x400 估的位置，而这里把宽度
-                // 改成了 900px —— 于是窗口实际是「按 600 居中、却有 900 宽」，
-                // 右侧溢出视口（实测 1280px 下右缘到 1332px，超出 52px）。
-                // 按真实尺寸重新居中，并夹进视口内。
                 (function centerAdminWindow() {
                     const ww = w.offsetWidth, wh = w.offsetHeight;
                     w.style.left = Math.max(16, Math.min(
@@ -2951,32 +2262,17 @@ function loadHtml2Canvas() {
                 c.style.flex = '1';
                 c.style.maxHeight = 'none';
                 fetch(u('/admin/content?update=') + encodeURIComponent(upd))
-                    .then(r => {
-                        if (!r.ok) throw new Error('HTTP ' + r.status);
-                        return r.text();
-                    })
+                    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
                     .then(html => {
                         c.innerHTML = html.trim();   // 去除模板首尾换行，避免 pre-wrap 下产生幻影空行
-                        if (window.ChatterAdmin) {
-                            window.ChatterAdmin.init();
-                            return;
-                        }
+                        if (window.ChatterAdmin) { window.ChatterAdmin.init(); return; }
                         const s = document.createElement('script');
                         s.src = u('/static/js/admin.js');
-                        s.onload = () => {
-                            if (window.ChatterAdmin) window.ChatterAdmin.init();
-                        };
+                        s.onload = () => { if (window.ChatterAdmin) window.ChatterAdmin.init(); };
                         document.head.appendChild(s);
                     })
-                    .catch(err => {
-                        c.innerHTML = '<div class="admin-error">管理面板加载失败：' + err.message + '</div>';
-                    });
+                    .catch(err => { c.innerHTML = '<div class="admin-error">管理面板加载失败：' + err.message + '</div>'; });
             }
-
-
-            // ================================================================
-            //  10b. 群组 / 私信 / 群文件浏览 / 文件转发
-            // ================================================================
             function updateRoomHeader() {
                 const room = roomsMap.get(currentRoomId) || { id: 'public', type: 'public', name: '公屏' };
                 const titleEl = document.getElementById('activeRoomTitle');
@@ -2985,7 +2281,6 @@ function loadHtml2Canvas() {
                 const filesLabelEl = document.getElementById('roomFilesBtnLabel');
                 const manageBtn = document.getElementById('groupManageBtn');
                 const siteTitle = (window.CHAT_CONFIG && window.CHAT_CONFIG.site_title) || '';
-
                 if (room.type === 'dm') {
                     const peer = room.peer || room.name;
                     if (titleEl) titleEl.textContent = peer;
@@ -3010,37 +2305,28 @@ function loadHtml2Canvas() {
                     if (manageBtn) manageBtn.style.display = 'none';
                 }
             }
-
             function renderRoomItem(room, opts) {
                 opts = opts || {};
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'room-item' + (room.id === currentRoomId ? ' active' : '');
                 btn.dataset.roomId = room.id;
-
                 const av = document.createElement('span');
                 av.className = 'room-item-avatar';
-                if (room.type === 'public') {
-                    av.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>';
-                } else if (room.type === 'dm') {
+                if (room.type === 'public') { av.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>'; } else if (room.type === 'dm') {
                     const peer = room.peer || room.name || '?';
                     av.textContent = peer.charAt(0).toUpperCase();
                     if (room.peer_color) av.style.borderColor = room.peer_color;
                     if (!room.admin_view && onlineUserSet.has(peer)) av.classList.add('is-online');
-                } else {
-                    av.textContent = (room.name || '群').charAt(0).toUpperCase();
-                }
-
+                } else { av.textContent = (room.name || '群').charAt(0).toUpperCase(); }
                 const meta = document.createElement('span');
                 meta.className = 'room-item-meta';
-
                 const top = document.createElement('span');
                 top.className = 'room-item-top';
                 const nameEl = document.createElement('span');
                 nameEl.className = 'room-item-name';
                 nameEl.textContent = room.name || '未命名';
                 top.appendChild(nameEl);
-
                 if (opts.auditView) {
                     const typeBadge = document.createElement('span');
                     typeBadge.className = 'room-badge' + (opts.needsAudit ? ' audit-pending' : '');
@@ -3064,20 +2350,15 @@ function loadHtml2Canvas() {
                         top.appendChild(cnt);
                     }
                 }
-
                 const prev = document.createElement('span');
                 prev.className = 'room-item-preview';
                 if (room.last_message_preview) {
                     const senderPrefix = room.last_message_user && room.last_message_user !== 'system'
                         ? room.last_message_user + ': ' : '';
                     prev.textContent = senderPrefix + room.last_message_preview;
-                } else {
-                    prev.textContent = room.type === 'dm' ? '暂无私信' : '暂无消息';
-                }
-
+                } else { prev.textContent = room.type === 'dm' ? '暂无私信' : '暂无消息'; }
                 meta.append(top, prev);
                 btn.append(av, meta);
-
                 const seenTs = Number(roomLastSeen[room.id] || 0);
                 const lastTs = Number(room.last_message_at || 0);
                 const hasUnread = room.id !== currentRoomId && lastTs > seenTs + 0.5 &&
@@ -3088,14 +2369,9 @@ function loadHtml2Canvas() {
                     dot.title = opts.auditView ? '待审核新消息' : '有新消息';
                     btn.appendChild(dot);
                 }
-
-                btn.addEventListener('click', function () {
-                    switchRoom(room.id);
-                    setLeftRail(false);
-                });
+                btn.addEventListener('click', function () { switchRoom(room.id); setLeftRail(false); });
                 return btn;
             }
-
             function renderRoomRail() {
                 const publicSlot = document.getElementById('publicRoomSlot');
                 const groupList = document.getElementById('groupRoomList');
@@ -3108,45 +2384,32 @@ function loadHtml2Canvas() {
                 const auditOrderBtn = document.getElementById('auditOrderBtn');
                 const auditTitleEl = document.getElementById('auditSectionTitle');
                 if (!publicSlot || !groupList || !dmList) return;
-
                 publicSlot.replaceChildren();
                 groupList.replaceChildren();
                 dmList.replaceChildren();
                 if (auditList) auditList.replaceChildren();
-
                 const list = roomsList.length ? roomsList : [{ id: 'public', type: 'public', name: '公屏', member_count: allUsers.length }];
                 const pub = list.find(r => r.type === 'public' || r.id === 'public');
                 if (pub) publicSlot.appendChild(renderRoomItem(pub));
-
                 const isAuditActive = Boolean(currentUserIsAdmin && auditMode && auditSection && auditList);
                 if (auditToggle) {
                     auditToggle.classList.toggle('active', isAuditActive);
                     auditToggle.setAttribute('aria-pressed', isAuditActive ? 'true' : 'false');
                 }
-                if (auditOrderBtn) {
-                    auditOrderBtn.textContent = auditAscending ? '先→后' : '新→旧';
-                }
-
+                if (auditOrderBtn) { auditOrderBtn.textContent = auditAscending ? '先→后' : '新→旧'; }
                 if (isAuditActive) {
                     auditSection.style.display = '';
                     if (groupSection) groupSection.style.display = 'none';
                     if (dmSection) dmSection.style.display = 'none';
-
                     const nonPublic = list.filter(r => r.type === 'group' || r.type === 'dm');
                     const pending = nonPublic.filter(r => isRoomNeedsAudit(r));
                     const reviewed = nonPublic.filter(r => !isRoomNeedsAudit(r));
-
-                    // 待审核会话严格按消息先后顺序排序（默认先→后，支持一键切换新→旧）
                     pending.sort((a, b) => {
                         const diff = (Number(a.last_message_at || 0) - Number(b.last_message_at || 0));
                         return auditAscending ? diff : -diff;
                     });
-                    // 已审核会话按最近活跃倒序排在下方
                     reviewed.sort((a, b) => Number(b.last_message_at || 0) - Number(a.last_message_at || 0));
-
-                    if (auditTitleEl) {
-                        auditTitleEl.textContent = '待审核 (' + pending.length + ')';
-                    }
+                    if (auditTitleEl) { auditTitleEl.textContent = '待审核 (' + pending.length + ')'; }
                     if (!pending.length && !reviewed.length) {
                         const empty = document.createElement('div');
                         empty.className = 'room-empty';
@@ -3171,32 +2434,24 @@ function loadHtml2Canvas() {
                     }
                     return;
                 }
-
                 if (auditSection) auditSection.style.display = 'none';
                 if (groupSection) groupSection.style.display = '';
                 if (dmSection) dmSection.style.display = '';
-
                 const groupsArr = list.filter(r => r.type === 'group');
                 if (groupsArr.length === 0) {
                     const empty = document.createElement('div');
                     empty.className = 'room-empty';
                     empty.textContent = '暂无群组，点击 + 创建';
                     groupList.appendChild(empty);
-                } else {
-                    groupsArr.forEach(r => groupList.appendChild(renderRoomItem(r)));
-                }
-
+                } else { groupsArr.forEach(r => groupList.appendChild(renderRoomItem(r))); }
                 const dmsArr = list.filter(r => r.type === 'dm');
                 if (dmsArr.length === 0) {
                     const empty = document.createElement('div');
                     empty.className = 'room-empty';
                     empty.textContent = '暂无私信，点击 + 或右键头像发起';
                     dmList.appendChild(empty);
-                } else {
-                    dmsArr.forEach(r => dmList.appendChild(renderRoomItem(r)));
-                }
+                } else { dmsArr.forEach(r => dmList.appendChild(renderRoomItem(r))); }
             }
-
             function fetchRooms(callback) {
                 if (!sessionValid) return;
                 $.ajax({
@@ -3209,23 +2464,16 @@ function loadHtml2Canvas() {
                         roomsList = body.rooms;
                         roomsMap.clear();
                         roomsList.forEach(r => roomsMap.set(r.id, r));
-                        if (!roomsMap.has(currentRoomId)) {
-                            currentRoomId = 'public';
-                        }
+                        if (!roomsMap.has(currentRoomId)) { currentRoomId = 'public'; }
                         updateRoomHeader();
                         renderRoomRail();
                         if (typeof callback === 'function') callback(roomsList);
                     }
                 });
             }
-
             function switchRoom(roomId) {
                 const target = roomId || 'public';
-                if (target === currentRoomId && last_result) {
-                    updateRoomHeader();
-                    renderRoomRail();
-                    return;
-                }
+                if (target === currentRoomId && last_result) { updateRoomHeader(); renderRoomRail(); return; }
                 currentRoomId = target;
                 last_result = null;
                 lastMessageSignature = '';
@@ -3246,24 +2494,16 @@ function loadHtml2Canvas() {
                 renderRoomRail();
                 update();
             }
-
             function openOrStartDm(targetUser) {
                 if (!targetUser || targetUser === currentUser) return;
                 postAction(u('/api/rooms/dm'), { target: targetUser })
                     .then(res => {
-                        if (res && res.room) {
-                            roomsMap.set(res.room.id, res.room);
-                            fetchRooms(() => switchRoom(res.room.id));
-                        }
+                        if (res && res.room) { roomsMap.set(res.room.id, res.room); fetchRooms(() => switchRoom(res.room.id)); }
                     })
                     .catch(err => alert(err.message || '无法发起私信'));
             }
-
             function openCreateGroupWindow() {
-                if (openWindows['create-group']) {
-                    focusWindow(openWindows['create-group']);
-                    return;
-                }
+                if (openWindows['create-group']) { focusWindow(openWindows['create-group']); return; }
                 const win = createDraggableWindow('创建新群组', '', false, 'create-group');
                 win.style.width = '440px';
                 const c = win.querySelector('.window-content');
@@ -3271,7 +2511,6 @@ function loadHtml2Canvas() {
                 let pickerHtml = others.length
                     ? others.map(name => `<label class="picker-item"><input type="checkbox" value="${escapeHtml(name)}"><span>${escapeHtml(name)}</span></label>`).join('')
                     : '<div class="room-empty">暂无其他注册用户（可先创建空群，后续再邀请）</div>';
-
                 c.innerHTML = `
                     <div class="group-form">
                         <div>
@@ -3287,7 +2526,6 @@ function loadHtml2Canvas() {
                             <button type="button" class="room-btn primary" id="confirmCreateGroupBtn">创建群组</button>
                         </div>
                     </div>`;
-
                 const nameInput = c.querySelector('#newGroupName');
                 if (nameInput) nameInput.focus();
                 c.querySelector('#cancelCreateGroupBtn').addEventListener('click', () => closeDraggableWindow(win, 'create-group'));
@@ -3298,34 +2536,24 @@ function loadHtml2Canvas() {
                     postAction(u('/api/rooms/group'), { name: name, members: selected })
                         .then(res => {
                             closeDraggableWindow(win, 'create-group');
-                            if (res && res.room) {
-                                roomsMap.set(res.room.id, res.room);
-                                fetchRooms(() => switchRoom(res.room.id));
-                            }
+                            if (res && res.room) { roomsMap.set(res.room.id, res.room); fetchRooms(() => switchRoom(res.room.id)); }
                         })
                         .catch(err => alert(err.message || '创建群组失败'));
                 });
             }
-
             function openStartDmWindow() {
-                if (openWindows['start-dm']) {
-                    focusWindow(openWindows['start-dm']);
-                    return;
-                }
+                if (openWindows['start-dm']) { focusWindow(openWindows['start-dm']); return; }
                 const win = createDraggableWindow('发起私信', '', false, 'start-dm');
                 win.style.width = '400px';
                 const c = win.querySelector('.window-content');
                 const others = allUsers.filter(name => name && name !== currentUser);
-
                 c.innerHTML = `
                     <div class="group-form">
                         <input type="text" class="room-input" id="dmSearchInput" placeholder="搜索用户名...">
                         <div class="member-picker" id="dmUserList"></div>
                     </div>`;
-
                 const listEl = c.querySelector('#dmUserList');
                 const searchEl = c.querySelector('#dmSearchInput');
-
                 function renderUsers(keyword) {
                     const kw = (keyword || '').trim().toLowerCase();
                     const filtered = others.filter(name => !kw || name.toLowerCase().includes(kw));
@@ -3347,10 +2575,7 @@ function loadHtml2Canvas() {
                         btn.type = 'button';
                         btn.className = 'room-btn primary';
                         btn.textContent = '发私信';
-                        btn.addEventListener('click', () => {
-                            closeDraggableWindow(win, 'start-dm');
-                            openOrStartDm(name);
-                        });
+                        btn.addEventListener('click', () => { closeDraggableWindow(win, 'start-dm'); openOrStartDm(name); });
                         row.append(info, btn);
                         listEl.appendChild(row);
                     });
@@ -3359,40 +2584,29 @@ function loadHtml2Canvas() {
                 searchEl.addEventListener('input', () => renderUsers(searchEl.value));
                 searchEl.focus();
             }
-
             function openGroupManageWindow(roomId) {
                 const rid = roomId || currentRoomId;
                 const key = 'group-manage-' + rid;
-                if (openWindows[key]) {
-                    closeDraggableWindow(openWindows[key], key);
-                }
+                if (openWindows[key]) { closeDraggableWindow(openWindows[key], key); }
                 const win = createDraggableWindow('群组管理', '<div class="room-empty">正在加载群信息...</div>', false, key);
                 win.style.width = '540px';
                 const c = win.querySelector('.window-content');
-
                 function loadAndRender() {
                     postAction(u('/api/rooms/' + encodeURIComponent(rid)), {})
                         .then(res => {
                             const room = res.room;
-                            if (!room || room.type !== 'group') {
-                                c.innerHTML = '<div class="room-empty">该会话不是群组</div>';
-                                return;
-                            }
+                            if (!room || room.type !== 'group') { c.innerHTML = '<div class="room-empty">该会话不是群组</div>'; return; }
                             roomsMap.set(room.id, room);
                             updateRoomHeader();
                             renderRoomRail();
-
                             const isOwner = room.role === 'owner' || room.role === 'site_admin';
                             const isAdmin = room.role === 'owner' || room.role === 'admin' || room.role === 'site_admin';
                             const members = room.members || [];
                             const memberNames = new Set(members.map(m => m.username));
                             const invitable = allUsers.filter(uName => uName && !memberNames.has(uName));
-
                             c.replaceChildren();
                             const panel = document.createElement('div');
                             panel.className = 'group-manage-panel';
-
-                            // 1. 群名称
                             const nameBox = document.createElement('div');
                             nameBox.className = 'group-section-box';
                             nameBox.style.borderTop = 'none';
@@ -3419,52 +2633,37 @@ function loadHtml2Canvas() {
                                 });
                                 row.append(inp, saveBtn);
                                 nameBox.appendChild(row);
-                            } else {
-                                const val = document.createElement('div');
-                                val.textContent = room.name;
-                                nameBox.appendChild(val);
-                            }
+                            } else { const val = document.createElement('div'); val.textContent = room.name; nameBox.appendChild(val); }
                             panel.appendChild(nameBox);
-
-                            // 2. 成员列表 & 管理员/转让操作
                             const memBox = document.createElement('div');
                             memBox.className = 'group-section-box';
                             memBox.innerHTML = '<div class="group-section-label">群成员（' + members.length + ' 人）</div>';
                             const memList = document.createElement('div');
                             memList.className = 'member-picker';
                             memList.style.maxHeight = '260px';
-
                             members.forEach(m => {
                                 const row = document.createElement('div');
                                 row.className = 'member-row';
-
                                 const info = document.createElement('div');
                                 info.className = 'member-info';
                                 const nameSpan = document.createElement('span');
                                 nameSpan.textContent = m.username + (m.username === currentUser ? ' (我)' : '');
                                 nameSpan.style.color = m.color || 'var(--fg-primary)';
                                 info.appendChild(nameSpan);
-
                                 const badge = document.createElement('span');
                                 badge.className = 'role-badge ' + m.role;
                                 badge.textContent = m.role === 'owner' ? '群主' : (m.role === 'admin' ? '管理员' : '成员');
                                 info.appendChild(badge);
-
                                 const actions = document.createElement('div');
                                 actions.className = 'member-actions';
-
                                 if (m.username !== currentUser) {
                                     const dmBtn = document.createElement('button');
                                     dmBtn.type = 'button';
                                     dmBtn.className = 'room-btn';
                                     dmBtn.textContent = '私信';
-                                    dmBtn.addEventListener('click', () => {
-                                        closeDraggableWindow(win, key);
-                                        openOrStartDm(m.username);
-                                    });
+                                    dmBtn.addEventListener('click', () => { closeDraggableWindow(win, key); openOrStartDm(m.username); });
                                     actions.appendChild(dmBtn);
                                 }
-
                                 if (isOwner && m.username !== currentUser) {
                                     const adminBtn = document.createElement('button');
                                     adminBtn.type = 'button';
@@ -3472,14 +2671,10 @@ function loadHtml2Canvas() {
                                     const willPromote = m.role !== 'admin';
                                     adminBtn.textContent = willPromote ? '设为管理员' : '取消管理员';
                                     adminBtn.addEventListener('click', () => {
-                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/admins'), {
-                                            target: m.username,
-                                            is_admin: willPromote
-                                        }).then(() => { fetchRooms(); loadAndRender(); update(); })
+                                        postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/admins'), { target: m.username, is_admin: willPromote }).then(() => { fetchRooms(); loadAndRender(); update(); })
                                           .catch(err => alert(err.message));
                                     });
                                     actions.appendChild(adminBtn);
-
                                     const transferBtn = document.createElement('button');
                                     transferBtn.type = 'button';
                                     transferBtn.className = 'room-btn';
@@ -3493,7 +2688,6 @@ function loadHtml2Canvas() {
                                     });
                                     actions.appendChild(transferBtn);
                                 }
-
                                 const canRemove = (isOwner && m.username !== currentUser) ||
                                                   (isAdmin && !isOwner && m.role === 'member');
                                 if (canRemove) {
@@ -3510,14 +2704,11 @@ function loadHtml2Canvas() {
                                     });
                                     actions.appendChild(kickBtn);
                                 }
-
                                 row.append(info, actions);
                                 memList.appendChild(row);
                             });
                             memBox.appendChild(memList);
                             panel.appendChild(memBox);
-
-                            // 3. 邀请新成员（群主/管理员）
                             if (isAdmin) {
                                 const invBox = document.createElement('div');
                                 invBox.className = 'group-section-box';
@@ -3552,8 +2743,6 @@ function loadHtml2Canvas() {
                                 }
                                 panel.appendChild(invBox);
                             }
-
-                            // 4. 退出或解散群组
                             const footer = document.createElement('div');
                             footer.className = 'group-section-box';
                             footer.style.flexDirection = 'row';
@@ -3566,10 +2755,7 @@ function loadHtml2Canvas() {
                                 dissolveBtn.addEventListener('click', () => {
                                     openActionDialog('解散群组', '确认解散群组「' + room.name + '」吗？此操作不可恢复。', () => {
                                         postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/dissolve'), {})
-                                            .then(() => {
-                                                closeDraggableWindow(win, key);
-                                                fetchRooms(() => switchRoom('public'));
-                                            })
+                                            .then(() => { closeDraggableWindow(win, key); fetchRooms(() => switchRoom('public')); })
                                             .catch(err => alert(err.message));
                                     });
                                 });
@@ -3582,10 +2768,7 @@ function loadHtml2Canvas() {
                                 leaveBtn.addEventListener('click', () => {
                                     openActionDialog('退出群组', '确认退出群组「' + room.name + '」吗？', () => {
                                         postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/leave'), {})
-                                            .then(() => {
-                                                closeDraggableWindow(win, key);
-                                                fetchRooms(() => switchRoom('public'));
-                                            })
+                                            .then(() => { closeDraggableWindow(win, key); fetchRooms(() => switchRoom('public')); })
                                             .catch(err => alert(err.message));
                                     });
                                 });
@@ -3594,36 +2777,19 @@ function loadHtml2Canvas() {
                             panel.appendChild(footer);
                             c.appendChild(panel);
                         })
-                        .catch(err => {
-                            c.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
-                        });
+                        .catch(err => { c.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>'; });
                 }
                 loadAndRender();
             }
-
             function openForwardWindow(item) {
                 if (!item || !item.id) return;
                 const key = 'forward-modal';
-                if (openWindows[key]) {
-                    closeDraggableWindow(openWindows[key], key);
-                }
+                if (openWindows[key]) { closeDraggableWindow(openWindows[key], key); }
                 const win = createDraggableWindow('转发消息 / 文件', '', false, key);
                 win.style.width = '440px';
                 const c = win.querySelector('.window-content');
-
                 let previewText = '';
-                if (item.filename) {
-                    previewText = '[文件] ' + item.filename;
-                } else if (item.type === 'image') {
-                    previewText = '[图片] ' + attachmentName(item);
-                } else if (item.type === 'audio') {
-                    previewText = '[音频] ' + attachmentName(item);
-                } else if (item.type === 'file') {
-                    previewText = '[文件] ' + attachmentName(item);
-                } else {
-                    previewText = messageSummary(item);
-                }
-
+                if (item.filename) { previewText = '[文件] ' + item.filename; } else if (item.type === 'image') { previewText = '[图片] ' + attachmentName(item); } else if (item.type === 'audio') { previewText = '[音频] ' + attachmentName(item); } else if (item.type === 'file') { previewText = '[文件] ' + attachmentName(item); } else { previewText = messageSummary(item); }
                 const targets = roomsList.length ? roomsList : [{ id: 'public', type: 'public', name: '公屏' }];
                 c.innerHTML = `
                     <div class="forward-panel">
@@ -3635,7 +2801,6 @@ function loadHtml2Canvas() {
                             <button type="button" class="room-btn primary" id="confirmForwardBtn">确认转发</button>
                         </div>
                     </div>`;
-
                 const listEl = c.querySelector('#forwardTargets');
                 targets.forEach(room => {
                     const lb = document.createElement('label');
@@ -3644,15 +2809,11 @@ function loadHtml2Canvas() {
                     lb.innerHTML = `<input type="checkbox" value="${escapeHtml(room.id)}"><span>[${typeTag}] ${escapeHtml(room.name)}</span>`;
                     listEl.appendChild(lb);
                 });
-
                 c.querySelector('#cancelForwardBtn').addEventListener('click', () => closeDraggableWindow(win, key));
                 c.querySelector('#confirmForwardBtn').addEventListener('click', () => {
                     const selected = Array.from(listEl.querySelectorAll('input:checked')).map(el => el.value);
                     if (!selected.length) { alert('请至少选择一个目标会话'); return; }
-                    postAction(u('/api/messages/forward'), {
-                        message_id: item.id,
-                        target_room_ids: selected
-                    }).then(res => {
+                    postAction(u('/api/messages/forward'), { message_id: item.id, target_room_ids: selected }).then(res => {
                         closeDraggableWindow(win, key);
                         showHintToast('已转发到 ' + (res.count || selected.length) + ' 个会话');
                         fetchRooms();
@@ -3660,19 +2821,15 @@ function loadHtml2Canvas() {
                     }).catch(err => alert(err.message || '转发失败'));
                 });
             }
-
             function openRoomFilesWindow(roomId) {
                 const rid = roomId || currentRoomId;
                 const room = roomsMap.get(rid) || { id: rid, name: rid === 'public' ? '公屏' : '当前会话', type: rid === 'public' ? 'public' : 'group' };
                 const key = 'room-files-' + rid;
-                if (openWindows[key]) {
-                    closeDraggableWindow(openWindows[key], key);
-                }
+                if (openWindows[key]) { closeDraggableWindow(openWindows[key], key); }
                 const titlePrefix = room.type === 'group' ? '群文件' : '会话文件';
                 const win = createDraggableWindow(titlePrefix + ' · ' + (room.name || '公屏'), '', false, key);
                 win.style.width = '640px';
                 const c = win.querySelector('.window-content');
-
                 c.innerHTML = `
                     <div class="room-files-panel">
                         <div class="room-files-toolbar">
@@ -3692,7 +2849,6 @@ function loadHtml2Canvas() {
                             <button type="button" class="room-btn" id="roomFilesMoreBtn" style="display:none;">加载更多</button>
                         </div>
                     </div>`;
-
                 const listEl = c.querySelector('#roomFilesList');
                 const searchEl = c.querySelector('#roomFilesSearch');
                 const countEl = c.querySelector('#roomFilesCount');
@@ -3707,11 +2863,9 @@ function loadHtml2Canvas() {
                 let loadingFiles = false;
                 let requestSeq = 0;
                 let searchTimer = null;
-
                 function buildFileRow(item) {
                     const row = document.createElement('div');
                     row.className = 'room-file-row';
-
                     const thumb = document.createElement('div');
                     thumb.className = 'room-file-thumb';
                     const fileUrl = uploadUrl(item.filename);
@@ -3722,50 +2876,40 @@ function loadHtml2Canvas() {
                         img.loading = 'lazy';
                         img.decoding = 'async';
                         thumb.appendChild(img);
-                    } else {
-                        thumb.innerHTML = fileIconHtml(item.filename, item.file_hash);
-                    }
-
+                    } else { thumb.innerHTML = fileIconHtml(item.filename, item.file_hash); }
                     const info = document.createElement('div');
                     info.className = 'room-file-info';
                     const nameEl = document.createElement('div');
                     nameEl.className = 'room-file-name';
                     nameEl.textContent = item.filename;
                     nameEl.title = item.filename;
-
                     const sub = document.createElement('div');
                     sub.className = 'room-file-sub';
                     const typeLabel = item.type === 'image' ? '图片' : (item.type === 'audio' ? '音频' : '文件');
                     const sizeText = item.file_size != null ? formatBytes(item.file_size) : '';
                     sub.textContent = [typeLabel, item.user, item.time, sizeText].filter(Boolean).join(' · ');
                     info.append(nameEl, sub);
-
                     const actions = document.createElement('div');
                     actions.className = 'room-file-actions';
-
                     const viewBtn = document.createElement('button');
                     viewBtn.type = 'button';
                     viewBtn.className = 'room-btn';
                     viewBtn.textContent = '查看';
                     viewBtn.addEventListener('click', () => openFileWindow(fileUrl, item.filename, item.file_hash));
-
                     const dlBtn = document.createElement('button');
                     dlBtn.type = 'button';
                     dlBtn.className = 'room-btn';
                     dlBtn.textContent = '下载';
                     dlBtn.addEventListener('click', () => fileDownload(fileUrl, item.filename));
-
                     const fwdBtn = document.createElement('button');
                     fwdBtn.type = 'button';
                     fwdBtn.className = 'room-btn primary';
                     fwdBtn.textContent = '转发';
                     fwdBtn.addEventListener('click', () => openForwardWindow(item));
-
                     actions.append(viewBtn, dlBtn, fwdBtn);
                     row.append(thumb, info, actions);
                     return row;
                 }
-
                 function updateFooter() {
                     countEl.textContent = totalCount > 0
                         ? ('已加载 ' + loadedCount + ' / 共 ' + totalCount + ' 个文件')
@@ -3774,7 +2918,6 @@ function loadHtml2Canvas() {
                     moreBtn.disabled = loadingFiles;
                     moreBtn.textContent = loadingFiles ? '加载中...' : '加载更多';
                 }
-
                 function fetchPage(append) {
                     if (loadingFiles && append) return;
                     const seq = ++requestSeq;
@@ -3786,12 +2929,7 @@ function loadHtml2Canvas() {
                         listEl.innerHTML = '<div class="room-empty">正在加载文件列表...</div>';
                     }
                     updateFooter();
-                    postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/files'), {
-                        type: activeType,
-                        q: (searchEl.value || '').trim(),
-                        limit: FILES_PAGE_SIZE,
-                        offset: append ? nextOffset : 0
-                    }).then(res => {
+                    postAction(u('/api/rooms/' + encodeURIComponent(rid) + '/files'), { type: activeType, q: (searchEl.value || '').trim(), limit: FILES_PAGE_SIZE, offset: append ? nextOffset : 0 }).then(res => {
                         if (seq !== requestSeq) return;
                         const batch = Array.isArray(res.files) ? res.files : [];
                         totalCount = Number(res.total != null ? res.total : batch.length);
@@ -3811,18 +2949,9 @@ function loadHtml2Canvas() {
                         }
                     }).catch(err => {
                         if (seq !== requestSeq) return;
-                        if (!append) {
-                            listEl.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>';
-                        } else {
-                            alert(err.message || '加载更多失败');
-                        }
-                    }).finally(() => {
-                        if (seq !== requestSeq) return;
-                        loadingFiles = false;
-                        updateFooter();
-                    });
+                        if (!append) { listEl.innerHTML = '<div class="room-empty">加载失败：' + escapeHtml(err.message || '未知错误') + '</div>'; } else { alert(err.message || '加载更多失败'); }
+                    }).finally(() => { if (seq !== requestSeq) return; loadingFiles = false; updateFooter(); });
                 }
-
                 tabs.forEach(btn => {
                     btn.addEventListener('click', () => {
                         tabs.forEach(t => t.classList.remove('active'));
@@ -3831,20 +2960,13 @@ function loadHtml2Canvas() {
                         fetchPage(false);
                     });
                 });
-                searchEl.addEventListener('input', () => {
-                    clearTimeout(searchTimer);
-                    searchTimer = setTimeout(() => fetchPage(false), 250);
-                });
+                searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => fetchPage(false), 250); });
                 moreBtn.addEventListener('click', () => fetchPage(true));
                 listEl.addEventListener('scroll', () => {
-                    if (hasMoreFiles && !loadingFiles && listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120) {
-                        fetchPage(true);
-                    }
+                    if (hasMoreFiles && !loadingFiles && listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120) { fetchPage(true); }
                 });
-
                 fetchPage(false);
             }
-
             const createGroupBtn = document.getElementById('createGroupBtn');
             if (createGroupBtn) createGroupBtn.addEventListener('click', openCreateGroupWindow);
             const startDmBtn = document.getElementById('startDmBtn');
@@ -3872,28 +2994,11 @@ function loadHtml2Canvas() {
             const auditMarkAllBtn = document.getElementById('auditMarkAllBtn');
             if (auditMarkAllBtn) {
                 auditMarkAllBtn.addEventListener('click', () => {
-                    roomsList.forEach(r => {
-                        if (r.type !== 'public') markRoomSeen(r.id, r.last_message_at);
-                    });
+                    roomsList.forEach(r => { if (r.type !== 'public') markRoomSeen(r.id, r.last_message_at); });
                     renderRoomRail();
                     showHintToast('已将全部会话标记为已审');
                 });
             }
-
-            // ================================================================
-            //  11. 初始化：加载消息 + 选择模式状态恢复
-            // ================================================================
-            // 初始加载时，如果选择模式开启，需要渲染 checkbox
-            // 但一开始 selectMode = false，所以正常渲染
-            // 用户点击按钮后切换
-
-            // 另外，如果页面刷新时 localStorage 保存了选择模式状态，可以恢复
-            // 但我们不保存选择模式状态，默认关闭
-
-            // 将 update 中的渲染逻辑替换为 renderMessages
-            // 但 update 中已经调用了 renderMessages，所以不需要额外操作
-
-            // 暴露一些变量给调试
             window.__chat = {
                 selectMode: () => selectMode,
                 selectedIds: selectedIds,
@@ -3903,11 +3008,9 @@ function loadHtml2Canvas() {
                 switchRoom: switchRoom,
                 fetchRooms: fetchRooms,
             };
-
             updateRoomHeader();
             renderRoomRail();
             fetchRooms();
             update();
             console.log('选择消息生成分享图片功能已加载');
         });
-    

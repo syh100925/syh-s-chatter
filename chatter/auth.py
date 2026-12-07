@@ -1,11 +1,16 @@
-"""会话、token 认证、请求辅助与在线状态。"""
+"""会话、CSPRNG token 认证、缓存与在线状态。"""
+from functools import wraps
 import os
-import random
+import secrets
 import time
 
 from flask import jsonify, request
 
 from . import state
+
+_cache_key = None       # (data_dir, u_mtime, p_mtime)
+_sessions = {}          # user -> token
+_token_to_user = {}     # token -> user
 
 
 def _session_paths():
@@ -13,49 +18,79 @@ def _session_paths():
             os.path.join(state.DATA_DIR, 'login_passes.txt'))
 
 
-def load_sessions():
-    users_path, passes_path = _session_paths()
+def _stat_mtime(path):
     try:
-        with open(users_path, 'r', encoding='utf-8') as stream:
-            users = stream.read().splitlines()
-        with open(passes_path, 'r', encoding='utf-8') as stream:
-            tokens = stream.read().splitlines()
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _sync_cache():
+    global _cache_key
+    up, pp = _session_paths()
+    key = (state.DATA_DIR, _stat_mtime(up), _stat_mtime(pp))
+    if key == _cache_key:
+        return
+    _sessions.clear()
+    _token_to_user.clear()
+    try:
+        with open(up, 'r', encoding='utf-8') as f:
+            us = f.read().splitlines()
+        with open(pp, 'r', encoding='utf-8') as f:
+            ts = f.read().splitlines()
+        for u, t in zip(us, ts):
+            if u and t:
+                _sessions[u] = t
+                _token_to_user[t] = u
     except FileNotFoundError:
-        return {}
-    return {user: token for user, token in zip(users, tokens) if user and token}
+        pass
+    _cache_key = key
+
+
+def load_sessions():
+    _sync_cache()
+    return dict(_sessions)
 
 
 def save_sessions(sessions):
-    users_path, passes_path = _session_paths()
-    with open(users_path, 'w', encoding='utf-8') as stream:
-        stream.write('\n'.join(sessions.keys()))
-    with open(passes_path, 'w', encoding='utf-8') as stream:
-        stream.write('\n'.join(str(token) for token in sessions.values()))
+    global _cache_key
+    up, pp = _session_paths()
+    clean = {str(u): str(t) for u, t in sessions.items() if u and t}
+    with open(up, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(clean.keys()))
+    with open(pp, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(clean.values()))
+    _sessions.clear()
+    _sessions.update(clean)
+    _token_to_user.clear()
+    for u, t in clean.items():
+        _token_to_user[t] = u
+    _cache_key = (state.DATA_DIR, _stat_mtime(up), _stat_mtime(pp))
 
 
 def authenticate_token(token, username=None):
     token = '' if token is None else str(token)
-    sessions = load_sessions()
-    for session_user, session_token in sessions.items():
-        if session_token == token and (username is None or session_user == username):
-            return session_user
-    return None
+    if not token:
+        return None
+    _sync_cache()
+    owner = _token_to_user.get(token)
+    if owner is None or (username is not None and owner != username):
+        return None
+    return owner
 
 
 def request_payload():
-    payload = request.get_json(silent=True)
-    return payload if isinstance(payload, dict) else request.form
+    p = request.get_json(silent=True)
+    return p if isinstance(p, dict) else request.form
 
 
 def request_token():
-    payload = request_payload()
-    return (request.args.get('update') or payload.get('update')
-            or request.headers.get('X-Chat-Token'))
+    p = request_payload()
+    return request.args.get('update') or p.get('update') or request.headers.get('X-Chat-Token')
 
 
 def authenticate_request():
-    # token 是权威来源；请求体中的用户名仅为兼容旧客户端保留，
-    # 绝不能用来决定执行者身份。
     return authenticate_token(request_token())
 
 
@@ -65,19 +100,32 @@ def json_error(message, status=400, **extra):
     return jsonify(body), status
 
 
+def require_auth(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        u = authenticate_request()
+        if not u:
+            return json_error('认证数据错误', 401)
+        return fn(u, *args, **kwargs)
+    return wrapper
+
+
 def touch_presence(username):
     now = time.time()
-    state.loginings[:] = [entry for entry in state.loginings if now - entry['time'] <= 10]
-    for entry in state.loginings:
-        if entry['username'] == username:
-            entry['time'] = now
+    state.loginings[:] = [e for e in state.loginings if now - e['time'] <= 10]
+    for e in state.loginings:
+        if e['username'] == username:
+            e['time'] = now
             return
     state.loginings.append({'username': username, 'time': now})
 
 
 def save_login(username):
     sessions = load_sessions()
-    token = str(random.randint(1000000000, 9999999999))
+    used = set(sessions.values())
+    token = str(secrets.randbelow(9 * 10**15) + 10**15)
+    while token in used:
+        token = str(secrets.randbelow(9 * 10**15) + 10**15)
     sessions[username] = token
     save_sessions(sessions)
     touch_presence(username)
