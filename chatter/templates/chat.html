@@ -7,21 +7,11 @@
     <link rel="shortcut icon" href="{{ base_path }}/static/icon.png" type="image/x-icon" />
     <link id="highlight-theme" rel="stylesheet" href="{{ base_path }}/static/js/highlight.js/styles/atom-one-dark.min.css" />
     <link rel="stylesheet" href="{{ base_path }}/static/css/chat.css" />
-    <!-- html2canvas 已改为按需加载（见 static/js/chat.js 的 loadHtml2Canvas）。
-         刻意不放这里：它托管在第三方 CDN 上，即使加 defer 也会一直阻塞
-         DOMContentLoaded，而这个文件的全部初始化都挂在那个事件上 ——
-         CDN 一慢，聊天室就整个不启动。 -->
     {{ plugin_css|safe }}
 </head>
 <body id="body">
     {% include '_icons.html' %}
     <div class="background" style="display:none;"></div>
-
-    <!-- 主题 / 外观 / 工具 / 管理 四个入口已收进右侧 .app-rail（见下方
-         app-shell 内），此处不再保留一份 body 直属的 fixed 悬浮版本 ——
-         两份并存会在右下角出现重复按钮。 -->
-
-    <!-- 工具弹窗 -->
     <div class="tools-modal" id="toolsModal">
         <div class="tools-card">
             <h3>快捷工具</h3>
@@ -42,17 +32,11 @@
             <button class="tools-close" id="toolsCloseBtn">关闭</button>
         </div>
     </div>
-
-    <!-- 复制提示 -->
     <div class="copy-toast" id="copyToast">复制成功</div>
-
-    <!-- 会话失效：全屏故障动画（覆盖包括弹窗在内的整个屏幕） -->
     <div class="glitch-overlay" id="sessionGlitch" aria-hidden="true">
         <div class="glitch-noise"></div>
         <div class="glitch-tears"></div>
     </div>
-
-    <!-- 会话失效弹窗 -->
     <div class="alert-modal" id="sessionAlert">
         <div class="alert-card">
             <div class="alert-icon-text">!</div>
@@ -61,7 +45,6 @@
             <button class="modal-btn" id="alertConfirmBtn">确认</button>
         </div>
     </div>
-
     <div class="action-dialog" id="actionDialog" role="dialog" aria-modal="true" aria-hidden="true">
         <div class="action-dialog-card">
             <h3 id="actionDialogTitle">确认操作</h3>
@@ -72,7 +55,6 @@
             </div>
         </div>
     </div>
-
     <div class="message-menu" id="messageMenu" role="menu">
         <button type="button" data-action="reply"><svg class="icon" aria-hidden="true"><use href="#i-corner-up-left"/></svg> 回复</button>
         <button type="button" data-action="forward"><svg class="icon" aria-hidden="true"><use href="#i-corner-up-right"/></svg> 转发</button>
@@ -87,15 +69,9 @@
         <button type="button" data-action="mute" id="avatarMuteBtn"><svg class="icon" aria-hidden="true"><use href="#i-volume-x"/></svg> 禁言</button>
         <button type="button" data-action="unmute" id="avatarUnmuteBtn"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg> 解除禁言</button>
     </div>
-
-    <!-- 窄屏唤出左/右栏抽屉的按钮（宽屏由 media query 隐藏） -->
     <button class="room-rail-toggle" id="roomRailToggle" aria-label="打开会话列表" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
     <button class="rail-toggle" id="railToggle" aria-label="打开侧栏" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg></button>
-
-    <!-- 应用外壳：左会话栏（公屏/群组/私信）+ 中间对话 + 右 app-rail 的三栏 grid -->
     <div class="app-shell">
-
-    <!-- 左栏：公屏、群组与私信浏览（管理员可切换审核模式） -->
     <aside class="room-rail" id="roomRail" aria-label="会话列表">
         <div class="room-rail-brand">
             <span class="room-rail-site">{{ site_title }}</span>
@@ -107,9 +83,7 @@
             {% endif %}
         </div>
         <div class="room-section">
-            <div class="room-section-head">
-                <span class="room-section-title">频道</span>
-            </div>
+            <div class="room-section-head"><span class="room-section-title">频道</span></div>
             <div class="room-list" id="publicRoomSlot"></div>
         </div>
         {% if is_admin %}
@@ -143,8 +117,6 @@
             <div class="room-list" id="dmRoomList"></div>
         </div>
     </aside>
-
-    <!-- ========== 主聊天区域 ========== -->
     <div id="chat" class="page-enter">
         <div class="chat-header">
             <div class="chat-header-left">
@@ -162,7 +134,6 @@
                         <span>群管理</span>
                     </button>
                 </div>
-                <!-- 用户信息折进标题行：在线状态变化极少，原来单独占一整行不值当 -->
                 <div class="user-info">
                     <div class="online-status"><span class="online-dot"></span><span class="online-label">在线</span><div class="user-tags" id="userTags"></div></div>
                 </div>
@@ -172,11 +143,7 @@
         <div style="padding-left:8px;padding-right:8px;">
             <p class="system-message" id="roomStatusLine">[公屏]: <span>IP checked ......</span></p>
         </div>
-
-        <!-- 消息列表 -->
         <div id="sd"><ul id="message-list"></ul></div>
-
-        <!-- ===== 分享工具栏 ===== -->
         <div id="share-toolbar">
             <button class="share-btn" id="selectModeBtn"><svg class="icon" aria-hidden="true"><use href="#i-check-square"/></svg> 选择消息</button>
             <button class="share-btn" id="generateShareBtn" disabled><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg> 生成分享图片</button>
@@ -184,8 +151,6 @@
             <span class="share-count" id="selectedCount">已选: 0 条</span>
             <button class="share-btn" id="cancelSelectBtn" style="display:none;"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> 取消选择</button>
         </div>
-
-        <!-- 输入区域 -->
         <div id="chat-combined">
             <div class="mute-status" id="muteStatus" aria-live="polite"></div>
             <div class="reply-compose" id="replyCompose">
@@ -214,10 +179,6 @@
             </div>
         </div>
     </div>
-
-    <!-- 右栏：工作区入口 + 快捷指令。收编原先散落在 body 下的 4 个 fixed 悬浮按钮
-         与 .cmd-sidebar。JS 侧只用 getElementById + addEventListener，不依赖
-         它们的屏幕坐标，故从 fixed 迁到常规流是安全的。 -->
     <aside class="app-rail" id="appRail">
         <div class="rail-block">
             <p class="rail-h">workspace</p>
@@ -245,9 +206,7 @@
         </div>
         {% endif %}
     </aside>
-    </div><!-- /.app-shell -->
-
-    <!-- 终端反馈区（快捷指令左侧，发送消息时滑出，超时自动缩回；可拖动/隐藏，位置与显隐记忆在 localStorage） -->
+    </div>
     <aside class="cmd-terminal" id="cmdTerminal" aria-hidden="true">
         <div class="term-header" id="termHeader">
             <span class="term-title">终端 · 执行记录</span>
@@ -265,13 +224,8 @@
         </div>
         <div class="term-body" id="termBody"></div>
     </aside>
-    <!-- 终端隐藏后的恢复按钮 -->
     <button type="button" class="term-show-btn" id="termShowBtn" title="显示终端">终端</button>
-
-    <!-- 管理面板内容（按需加载，见 chat.js） -->
     <div id="adminWindowHost" hidden></div>
-
-    <!-- ========== 页面配置 ========== -->
     <script>
         window.CHAT_CONFIG = {
             username: {{ username|tojson }},
@@ -284,8 +238,6 @@
             site_title: {{ site_title|tojson }}
         };
     </script>
-
-    <!-- ========== JS 依赖 ========== -->
     <script src="{{ base_path }}/static/js/highlight.js/highlight.min.js"></script>
     <script type="text/javascript" src="{{ base_path }}/static/js/jquery/jquery.min.js"></script>
     <script type="text/javascript" src="{{ base_path }}/static/js/jquery/jquery.form.js"></script>

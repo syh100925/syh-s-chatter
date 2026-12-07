@@ -1,30 +1,14 @@
-// syh's chatter 管理面板前端
-// 弹窗内：聊天室 fetch /admin/content 片段 + 本脚本 + ChatterAdmin.init()
-// 独立页：admin.html 直接包含本脚本（auto-init）
-//
-// 安全约定：
-// - 所有对话框为自研组件（不使用原生 prompt/confirm/alert），动态内容一律 textContent 写入；
-// - 列表渲染中的插值一律经 esc() 转义，杜绝 HTML 注入。
 (function () {
     'use strict';
-
     const cfg = window.CHAT_CONFIG || {};
     const BASE = cfg.base_path || '';
     const token = cfg.update || '';
-
-    // ---------------- 基础工具 ----------------
-
     function esc(value) {
         return String(value == null ? '' : value)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
-
-    function truncate(text, max) {
-        text = String(text || '');
-        return text.length > max ? text.slice(0, max) + '…' : text;
-    }
-
+    function truncate(text, max) { text = String(text || ''); return text.length > max ? text.slice(0, max) + '…' : text; }
     function formatBytes(n) {
         n = Number(n);
         if (!Number.isFinite(n) || n < 0) return '0 B';
@@ -33,16 +17,13 @@
         while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
         return (i ? n.toFixed(1) : String(Math.round(n))) + ' ' + units[i];
     }
-
     let _colorCtx = null;
     function toHexColor(value, fallback) {
         const fb = fallback || '#808080';
         const raw = String(value || '').trim();
         if (!raw) return fb;
         if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw.toLowerCase();
-        if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
-            return ('#' + raw[1] + raw[1] + raw[2] + raw[2] + raw[3] + raw[3]).toLowerCase();
-        }
+        if (/^#[0-9a-fA-F]{3}$/.test(raw)) { return ('#' + raw[1] + raw[1] + raw[2] + raw[2] + raw[3] + raw[3]).toLowerCase(); }
         try {
             if (!_colorCtx) {
                 const canvas = document.createElement('canvas');
@@ -54,9 +35,7 @@
                 _colorCtx.fillStyle = sentinel;
                 _colorCtx.fillStyle = raw;
                 const resolved = _colorCtx.fillStyle;
-                if (resolved === sentinel && raw.toLowerCase() !== sentinel && raw.toLowerCase() !== 'rgb(1, 2, 3)') {
-                    return fb;
-                }
+                if (resolved === sentinel && raw.toLowerCase() !== sentinel && raw.toLowerCase() !== 'rgb(1, 2, 3)') { return fb; }
                 if (/^#[0-9a-fA-F]{6}$/.test(resolved)) return resolved.toLowerCase();
                 const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(resolved);
                 if (m) {
@@ -67,9 +46,7 @@
         } catch (_) {}
         return fb;
     }
-
     function api(path, method, body) {
-        // token 统一随 query 携带（服务端 request_token 优先读 args），并加 header 兜底
         const opts = {
             method: method || 'GET',
             headers: { 'Content-Type': 'application/json', 'X-Chat-Token': token || '' },
@@ -81,16 +58,11 @@
         }
         return fetch(url, opts).then(function (r) {
             return r.json().then(function (data) {
-                if (!r.ok || !data.ok) {
-                    const err = new Error(data.error || ('请求失败 (' + r.status + ')'));
-                    err.status = r.status;
-                    throw err;
-                }
+                if (!r.ok || !data.ok) { const err = new Error(data.error || ('请求失败 (' + r.status + ')')); err.status = r.status; throw err; }
                 return data;
             });
         });
     }
-
     let toastTimer = null;
     let toastHideTimer = null;
     function toast(message, isError) {
@@ -103,25 +75,11 @@
         el.hidden = false;
         toastTimer = setTimeout(function () {
             el.classList.add('admin-toast-out');
-            toastHideTimer = setTimeout(function () {
-                el.hidden = true;
-                el.classList.remove('admin-toast-out');
-            }, 220);
+            toastHideTimer = setTimeout(function () { el.hidden = true; el.classList.remove('admin-toast-out'); }, 220);
         }, 3000);
     }
-
-    function page(name) {
-        return document.getElementById('tab-' + name);
-    }
-
-    function setLoading(name) {
-        const el = page(name);
-        if (el) el.innerHTML = '<div class="admin-loading">加载中</div>';
-    }
-
-    // ---------------- 二级跳转导航 ----------------
-    // 一级：横向滚动菜单页；二级：分区内容页（返回按钮跳回一级）
-
+    function page(name) { return document.getElementById('tab-' + name); }
+    function setLoading(name) { const el = page(name); if (el) el.innerHTML = '<div class="admin-loading">加载中</div>'; }
     const SECTION_TITLES = {
         users: '用户',
         groups: '权限组',
@@ -134,7 +92,6 @@
         tools: '工具',
     };
     let currentSection = null;
-
     function showMenu() {
         const menuPage = document.getElementById('adminMenuPage');
         const sectionPage = document.getElementById('adminSectionPage');
@@ -143,30 +100,20 @@
         menuPage.classList.add('active');
         currentSection = null;
     }
-
     function switchTab(name) {
         const menuPage = document.getElementById('adminMenuPage');
         const sectionPage = document.getElementById('adminSectionPage');
         if (!menuPage || !sectionPage) return;
         menuPage.classList.remove('active');
         sectionPage.classList.add('active');
-        document.querySelectorAll('.admin-tab-page').forEach(function (el) {
-            el.classList.toggle('active', el.id === 'tab-' + name);
-        });
+        document.querySelectorAll('.admin-tab-page').forEach(function (el) { el.classList.toggle('active', el.id === 'tab-' + name); });
         const nameEl = document.getElementById('adminSectionName');
         if (nameEl) nameEl.textContent = SECTION_TITLES[name] || name;
         currentSection = name;
         setLoading(name);
         loaders[name]();
     }
-
-    // ---------------- 自写对话框（替代原生 prompt/confirm/alert） ----------------
-    // buildDialog(options) -> Promise
-    //   resolve：confirm=true/false；prompt=字符串或 null；alert=true
-    // 安全：标题/消息/输入值全部经 textContent/value 写入，无任何 innerHTML 注入路径。
-
     const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
-
     function buildDialog(options) {
         options = options || {};
         return new Promise(function (resolve) {
@@ -175,10 +122,8 @@
             overlay.className = 'admin-dialog-overlay';
             overlay.setAttribute('role', 'dialog');
             overlay.setAttribute('aria-modal', 'true');
-
             const card = document.createElement('div');
             card.className = 'admin-dialog-card';
-
             const titlebar = document.createElement('div');
             titlebar.className = 'admin-dialog-titlebar';
             const titleEl = document.createElement('span');
@@ -189,7 +134,6 @@
             closeBtn.textContent = '✕';
             closeBtn.setAttribute('aria-label', '关闭');
             titlebar.append(titleEl, closeBtn);
-
             const body = document.createElement('div');
             body.className = 'admin-dialog-body';
             if (options.message) {
@@ -215,7 +159,6 @@
                 hint.textContent = options.input.hint || '';
                 body.appendChild(hint);
             }
-
             const actions = document.createElement('div');
             actions.className = 'admin-dialog-actions';
             const cancelText = options.cancelText != null ? options.cancelText : '取消';
@@ -233,29 +176,23 @@
             confirmBtn.textContent = confirmText;
             if (cancelBtn) actions.appendChild(cancelBtn);
             actions.appendChild(confirmBtn);
-
             card.append(titlebar, body, actions);
             overlay.appendChild(card);
             document.body.appendChild(overlay);
-
             function finish(value) {
                 if (settled) return;
                 settled = true;
                 document.removeEventListener('keydown', onKeydown, true);
                 overlay.classList.add('admin-dialog-closing');
-                setTimeout(function () {
-                    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-                }, 180);
+                setTimeout(function () { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 180);
                 resolve(value);
             }
-
             function setHintError(text) {
                 if (!hint) return;
                 hint.textContent = text;
                 hint.classList.toggle('is-error', !!text);
                 if (input) { input.focus(); input.select(); }
             }
-
             function doConfirm() {
                 if (input) {
                     const value = input.value;
@@ -264,26 +201,16 @@
                         if (err) { setHintError(err); return; }
                     }
                     finish(value);
-                } else {
-                    finish(true);
-                }
+                } else { finish(true); }
             }
             function doCancel() { finish(input ? null : false); }
-
             confirmBtn.addEventListener('click', doConfirm);
             if (cancelBtn) cancelBtn.addEventListener('click', doCancel);
             closeBtn.addEventListener('click', doCancel);
-            overlay.addEventListener('mousedown', function (e) {
-                if (e.target === overlay) doCancel();
-            });
+            overlay.addEventListener('mousedown', function (e) { if (e.target === overlay) doCancel(); });
             card.addEventListener('keydown', function (e) {
-                if (e.key === 'Enter' && e.target !== confirmBtn) {
-                    e.preventDefault();
-                    doConfirm();
-                }
+                if (e.key === 'Enter' && e.target !== confirmBtn) { e.preventDefault(); doConfirm(); }
             });
-
-            // ESC 关闭 + Tab 焦点圈闭（模态对话框，焦点不允许逃出）
             function onKeydown(e) {
                 if (e.key === 'Escape') { e.stopPropagation(); doCancel(); return; }
                 if (e.key === 'Tab') {
@@ -293,20 +220,14 @@
                     if (!items.length) return;
                     const first = items[0];
                     const last = items[items.length - 1];
-                    if (e.shiftKey && document.activeElement === first) {
-                        e.preventDefault(); last.focus();
-                    } else if (!e.shiftKey && document.activeElement === last) {
-                        e.preventDefault(); first.focus();
-                    }
+                    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
                 }
             }
             document.addEventListener('keydown', onKeydown, true);
-
             (input || confirmBtn).focus();
             if (input && input.value) input.select();
         });
     }
-
     function adminConfirm(message, options) {
         options = options || {};
         return buildDialog({
@@ -317,7 +238,6 @@
             cancelText: options.cancelText,
         }).then(function (v) { return v === true; });
     }
-
     function adminPrompt(message, options) {
         options = options || {};
         return buildDialog({
@@ -334,7 +254,6 @@
             confirmText: options.confirmText || '确认',
         }).then(function (v) { return typeof v === 'string' ? v : null; });
     }
-
     function adminAlert(message, options) {
         options = options || {};
         return buildDialog({
@@ -345,9 +264,6 @@
             confirmText: options.confirmText || '知道了',
         }).then(function () { return true; });
     }
-
-    // ---------------- 用户 ----------------
-
     function groupOptions(groups, selected) {
         const names = Object.keys(groups);
         if (names.indexOf(selected) === -1) names.push(selected);
@@ -355,7 +271,6 @@
             return '<option value="' + esc(name) + '"' + (name === selected ? ' selected' : '') + '>' + esc(name) + '</option>';
         }).join('');
     }
-
     function loadUsers() {
         const el = page('users');
         Promise.all([api('/admin/api/users'), api('/admin/api/groups')]).then(function (results) {
@@ -393,18 +308,14 @@
             });
             html += '</tbody></table>';
             el.innerHTML = html;
-
             el.querySelector('#inviteBtn').addEventListener('click', function () {
                 const count = parseInt(el.querySelector('#inviteCount').value, 10) || 1;
                 api('/admin/api/invites', 'POST', { count: count }).then(function (data) {
                     el.querySelector('#inviteResult').innerHTML =
-                        '<div class="admin-codes">' + data.codes.map(function (code) {
-                            return '<span class="admin-code">' + esc(code) + '</span>';
-                        }).join('') + '</div>';
+                        '<div class="admin-codes">' + data.codes.map(function (code) { return '<span class="admin-code">' + esc(code) + '</span>'; }).join('') + '</div>';
                     toast('已生成 ' + data.codes.length + ' 个邀请码');
                 }).catch(function (err) { toast(err.message, true); });
             });
-
             el.querySelectorAll('.admin-color').forEach(function (input) {
                 input.addEventListener('change', function () {
                     api('/admin/api/users/color', 'POST', { username: input.getAttribute('data-user'), color: input.value })
@@ -412,7 +323,6 @@
                         .catch(function (err) { toast(err.message, true); });
                 });
             });
-
             el.querySelectorAll('.admin-group-sel').forEach(function (select) {
                 select.addEventListener('change', function () {
                     api('/admin/api/users/group', 'POST', { username: select.getAttribute('data-user'), group: select.value })
@@ -420,24 +330,17 @@
                         .catch(function (err) { toast(err.message, true); loadUsers(); });
                 });
             });
-
             el.querySelectorAll('[data-act]').forEach(function (btn) {
                 const user = btn.getAttribute('data-user');
                 btn.addEventListener('click', function () {
                     const act = btn.getAttribute('data-act');
                     if (act === 'rename') {
-                        // 自写输入对话框：预填当前用户名，校验非空且与原名不同
                         adminPrompt(null, {
                             title: '重命名用户',
                             message: '将「' + user + '」改名为：',
                             value: user,
                             maxlength: 32,
-                            validate: function (v) {
-                                v = v.trim();
-                                if (!v) return '用户名不能为空';
-                                if (v === user) return '新用户名与原用户名相同';
-                                return '';
-                            },
+                            validate: function (v) { v = v.trim(); if (!v) return '用户名不能为空'; if (v === user) return '新用户名与原用户名相同'; return ''; },
                         }).then(function (name) {
                             if (name === null) return;
                             name = name.trim();
@@ -451,10 +354,7 @@
                             message: '为用户「' + user + '」设置新密码：',
                             type: 'password',
                             hint: '至少 1 个字符；提交后立即生效',
-                            validate: function (v) {
-                                if (!v) return '密码不能为空';
-                                return '';
-                            },
+                            validate: function (v) { if (!v) return '密码不能为空'; return ''; },
                         }).then(function (pw) {
                             if (pw === null) return;
                             api('/admin/api/users/password', 'POST', { username: user, new_password: pw })
@@ -462,10 +362,7 @@
                                 .catch(function (err) { toast(err.message, true); });
                         });
                     } else if (act === 'delete') {
-                        adminConfirm('确定删除用户「' + user + '」吗？\n该用户的登录会话将被注销，此操作不可撤销。', {
-                            title: '删除用户',
-                            confirmText: '删除',
-                        }).then(function (ok) {
+                        adminConfirm('确定删除用户「' + user + '」吗？\n该用户的登录会话将被注销，此操作不可撤销。', { title: '删除用户', confirmText: '删除', }).then(function (ok) {
                             if (!ok) return;
                             api('/admin/api/users/delete', 'POST', { username: user })
                                 .then(function () { toast('已删除'); loadUsers(); })
@@ -474,13 +371,8 @@
                     }
                 });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 权限组 ----------------
-
     function loadGroups() {
         const el = page('groups');
         api('/admin/api/groups').then(function (data) {
@@ -514,35 +406,22 @@
                     return '<option value="' + esc(name) + '"' + (name === defaultGroup ? ' selected' : '') + '>' + esc(name) + '</option>';
                 }).join('') + '</select></div>';
             el.innerHTML = html;
-
             el.querySelector('#addGroupBtn').addEventListener('click', function () {
                 adminPrompt(null, {
                     title: '新建权限组',
                     message: '新权限组名称：',
                     placeholder: '例如 editor',
                     maxlength: 32,
-                    validate: function (v) {
-                        v = v.trim();
-                        if (!v) return '名称不能为空';
-                        if (groups[v]) return '该权限组已存在';
-                        return '';
-                    },
-                }).then(function (name) {
-                    if (name === null) return;
-                    groups[name.trim()] = ['message.*'];
-                    loadGroups();
-                });
+                    validate: function (v) { v = v.trim(); if (!v) return '名称不能为空'; if (groups[v]) return '该权限组已存在'; return ''; },
+                }).then(function (name) { if (name === null) return; groups[name.trim()] = ['message.*']; loadGroups(); });
             });
-
             el.querySelector('#saveGroupsBtn').addEventListener('click', function () {
                 const result = {};
                 el.querySelectorAll('.admin-group-card').forEach(function (card) {
                     const name = card.querySelector('.admin-group-name').value.trim();
                     if (!name) return;
                     const perms = [];
-                    card.querySelectorAll('input[type="checkbox"]:checked').forEach(function (box) {
-                        perms.push(box.value);
-                    });
+                    card.querySelectorAll('input[type="checkbox"]:checked').forEach(function (box) { perms.push(box.value); });
                     result[name] = perms;
                 });
                 const def = el.querySelector('#defaultGroupSel').value;
@@ -551,28 +430,15 @@
                     .then(function () { toast('权限组已保存'); loadGroups(); })
                     .catch(function (err) { toast(err.message, true); });
             });
-
             el.querySelectorAll('.admin-group-del').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                     const card = btn.closest('.admin-group-card');
                     const name = card.getAttribute('data-group');
-                    adminConfirm('删除权限组「' + name + '」？\n组内用户将退回默认组（保存后生效）。', {
-                        title: '删除权限组',
-                        confirmText: '删除',
-                    }).then(function (ok) {
-                        if (!ok) return;
-                        delete groups[name];
-                        loadGroups();
-                    });
+                    adminConfirm('删除权限组「' + name + '」？\n组内用户将退回默认组（保存后生效）。', { title: '删除权限组', confirmText: '删除', }).then(function (ok) { if (!ok) return; delete groups[name]; loadGroups(); });
                 });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 插件 ----------------
-
     function loadPlugins() {
         const el = page('plugins');
         api('/admin/api/plugins').then(function (data) {
@@ -596,13 +462,9 @@
             html += '</tbody></table>';
             html += '<div id="pluginConfigArea"></div>';
             el.innerHTML = html;
-
             el.querySelector('#reloadPluginsBtn').addEventListener('click', function () {
-                api('/admin/api/plugins/reload', 'POST').then(function () {
-                    toast('插件已重载'); loadPlugins();
-                }).catch(function (err) { toast(err.message, true); });
+                api('/admin/api/plugins/reload', 'POST').then(function () { toast('插件已重载'); loadPlugins(); }).catch(function (err) { toast(err.message, true); });
             });
-
             el.querySelectorAll('.admin-toggle').forEach(function (box) {
                 box.addEventListener('change', function () {
                     const name = box.getAttribute('data-plugin');
@@ -611,7 +473,6 @@
                         .catch(function (err) { toast(err.message, true); box.checked = !box.checked; });
                 });
             });
-
             el.querySelectorAll('[data-reload]').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                     const name = btn.getAttribute('data-reload');
@@ -620,7 +481,6 @@
                         .catch(function (err) { toast(err.message, true); });
                 });
             });
-
             el.querySelectorAll('[data-conf]').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                     const name = btn.getAttribute('data-conf');
@@ -633,7 +493,6 @@
                                 '<button class="admin-btn admin-btn-sm" id="pluginConfSave">保存</button> ' +
                                 '<button class="admin-btn admin-btn-sm" id="pluginConfCancel">关闭</button></div>' +
                                 '<textarea class="admin-textarea" id="pluginConfText" spellcheck="false"></textarea>';
-                            // JSON 文本经 textContent 写入，避免转义遗漏
                             area.querySelector('#pluginConfText').value = json;
                             area.querySelector('#pluginConfCancel').addEventListener('click', function () { area.innerHTML = ''; });
                             area.querySelector('#pluginConfSave').addEventListener('click', function () {
@@ -649,15 +508,9 @@
                         .catch(function (err) { toast(err.message, true); });
                 });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 文件批量上传 ----------------
-
     const UPLOAD_BATCH_LIMIT = 20;
-
     function loadUploads() {
         const el = page('uploads');
         api('/admin/api/uploads').then(function (data) {
@@ -678,7 +531,6 @@
                 '<div class="upload-overall-track"><div class="upload-overall-fill" id="uploadOverallFill"></div></div></div>';
             html += '<div class="admin-section-title">服务器文件（static/uploads）</div><div id="uploadFileList"></div>';
             el.innerHTML = html;
-
             const input = el.querySelector('#uploadInput');
             const zone = el.querySelector('#uploadZone');
             const queueBox = el.querySelector('#uploadQueue');
@@ -688,52 +540,33 @@
             const startBtn = el.querySelector('#uploadStartBtn');
             const clearBtn = el.querySelector('#uploadClearQueueBtn');
             const statsEl = el.querySelector('#uploadStats');
-
-            // queue：{file, state: pending|uploading|done|failed, progress: 0..1, error}
             let queue = [];
             let uploading = false;
-
             function renderQueue() {
                 queueBox.replaceChildren();
                 queue.forEach(function (item, index) {
                     const row = document.createElement('div');
                     row.className = 'upload-item state-' + item.state;
-
                     const name = document.createElement('span');
                     name.className = 'upload-item-name';
                     name.textContent = item.file.name;
                     name.title = item.file.name;
-
                     const meta = document.createElement('span');
                     meta.className = 'upload-item-meta';
                     meta.textContent = formatBytes(item.file.size);
-
                     const state = document.createElement('span');
                     state.className = 'upload-item-state';
-                    state.textContent = {
-                        pending: '等待',
-                        uploading: Math.round((item.progress || 0) * 100) + '%',
-                        done: '完成',
-                        failed: '失败',
-                    }[item.state];
+                    state.textContent = { pending: '等待', uploading: Math.round((item.progress || 0) * 100) + '%', done: '完成', failed: '失败', }[item.state];
                     if (item.state === 'failed' && item.error) row.title = item.error;
-
                     if (item.state === 'pending') {
                         const remove = document.createElement('button');
                         remove.type = 'button';
                         remove.className = 'file-card-remove';
                         remove.setAttribute('aria-label', '移除 ' + item.file.name);
                         remove.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>';
-                        remove.addEventListener('click', function () {
-                            if (uploading) return;
-                            queue.splice(index, 1);
-                            renderQueue();
-                        });
+                        remove.addEventListener('click', function () { if (uploading) return; queue.splice(index, 1); renderQueue(); });
                         row.append(name, meta, state, remove);
-                    } else {
-                        row.append(name, meta, state);
-                    }
-
+                    } else { row.append(name, meta, state); }
                     if (item.state === 'uploading' || item.state === 'done' || item.state === 'failed') {
                         const track = document.createElement('div');
                         track.className = 'upload-progress-track';
@@ -750,7 +583,6 @@
                 const pendingCount = queue.filter(function (i) { return i.state === 'pending'; }).length;
                 startBtn.textContent = uploading ? '上传中…' : ('开始上传' + (pendingCount ? '（' + pendingCount + '）' : ''));
             }
-
             function addToQueue(fileList) {
                 const files = Array.prototype.slice.call(fileList || []);
                 let added = 0;
@@ -772,7 +604,6 @@
                     toast('已忽略：' + parts.join('、'), true);
                 }
             }
-
             function uploadOneXHR(item, onProgress) {
                 return new Promise(function (resolve) {
                     const fd = new FormData();
@@ -780,9 +611,7 @@
                     const xhr = new XMLHttpRequest();
                     xhr.open('POST', BASE + '/admin/api/uploads/batch?update=' + encodeURIComponent(token));
                     xhr.setRequestHeader('X-Chat-Token', token || '');
-                    xhr.upload.addEventListener('progress', function (e) {
-                        if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
-                    });
+                    xhr.upload.addEventListener('progress', function (e) { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); });
                     xhr.addEventListener('load', function () {
                         try {
                             const data = JSON.parse(xhr.responseText);
@@ -794,7 +623,6 @@
                     xhr.send(fd);
                 });
             }
-
             function startUpload() {
                 if (uploading) return;
                 const targets = queue.filter(function (i) { return i.state === 'pending'; });
@@ -824,14 +652,7 @@
                             overallText.textContent = Math.round(((done + p) / total) * 100) + '%';
                         }).then(function (result) {
                             done++;
-                            if (result.ok) {
-                                item.state = 'done';
-                                item.progress = 1;
-                            } else {
-                                item.state = 'failed';
-                                item.error = result.error;
-                                failed++;
-                            }
+                            if (result.ok) { item.state = 'done'; item.progress = 1; } else { item.state = 'failed'; item.error = result.error; failed++; }
                             renderQueue();
                         });
                     });
@@ -849,14 +670,12 @@
                     refreshList();
                 });
             }
-
             let uploadItems = [];
             let uploadHasMore = false;
             let uploadNextOffset = 0;
             let uploadSearchKeyword = '';
             let uploadSearchTimer = null;
             let uploadLoading = false;
-
             function renderUploadTable() {
                 const box = el.querySelector('#uploadFileList');
                 let searchBar = el.querySelector('#uploadSearchInput');
@@ -869,16 +688,10 @@
                     searchBar = wrap.querySelector('#uploadSearchInput');
                     searchBar.addEventListener('input', function () {
                         clearTimeout(uploadSearchTimer);
-                        uploadSearchTimer = setTimeout(function () {
-                            uploadSearchKeyword = searchBar.value.trim();
-                            refreshList(false);
-                        }, 250);
+                        uploadSearchTimer = setTimeout(function () { uploadSearchKeyword = searchBar.value.trim(); refreshList(false); }, 250);
                     });
                 }
-                if (!uploadItems.length) {
-                    box.innerHTML = '<div class="admin-hint">暂无文件</div>';
-                    return;
-                }
+                if (!uploadItems.length) { box.innerHTML = '<div class="admin-hint">暂无文件</div>'; return; }
                 let rows = '<table class="admin-table"><thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
                 uploadItems.forEach(function (f) {
                     rows += '<tr>' +
@@ -894,7 +707,6 @@
                     rows += '<div style="text-align:center; margin-top:10px;"><button type="button" class="admin-btn admin-btn-sm" id="uploadLoadMoreBtn">加载更多</button></div>';
                 }
                 box.innerHTML = rows;
-
                 const moreBtn = box.querySelector('#uploadLoadMoreBtn');
                 if (moreBtn) {
                     moreBtn.addEventListener('click', function () { refreshList(true); });
@@ -908,10 +720,7 @@
                 box.querySelectorAll('[data-del]').forEach(function (btn) {
                     btn.addEventListener('click', function () {
                         const name = btn.getAttribute('data-del');
-                        adminConfirm('删除文件「' + name + '」？\n聊天中引用该文件的链接将失效。', {
-                            title: '删除文件',
-                            confirmText: '删除',
-                        }).then(function (ok) {
+                        adminConfirm('删除文件「' + name + '」？\n聊天中引用该文件的链接将失效。', { title: '删除文件', confirmText: '删除', }).then(function (ok) {
                             if (!ok) return;
                             api('/admin/api/uploads/delete', 'POST', { name: name })
                                 .then(function () { toast('已删除'); refreshList(false); })
@@ -920,7 +729,6 @@
                     });
                 });
             }
-
             function refreshList(append) {
                 if (uploadLoading) return;
                 uploadLoading = true;
@@ -932,13 +740,8 @@
                     uploadHasMore = Boolean(data.has_more);
                     uploadNextOffset = Number(data.next_offset || uploadItems.length);
                     renderUploadTable();
-                }).catch(function (err) {
-                    el.querySelector('#uploadFileList').innerHTML = '<div class="admin-error">' + esc(err.message) + '</div>';
-                }).finally(function () {
-                    uploadLoading = false;
-                });
+                }).catch(function (err) { el.querySelector('#uploadFileList').innerHTML = '<div class="admin-error">' + esc(err.message) + '</div>'; }).finally(function () { uploadLoading = false; });
             }
-
             function copyText(text) {
                 const fallback = function () {
                     const ta = document.createElement('textarea');
@@ -955,7 +758,6 @@
                     navigator.clipboard.writeText(text).then(function () { toast('链接已复制'); }, fallback);
                 } else fallback();
             }
-
             zone.addEventListener('click', function () { input.click(); });
             zone.addEventListener('keydown', function (e) {
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); }
@@ -966,9 +768,7 @@
             ['dragleave', 'drop'].forEach(function (evt) {
                 zone.addEventListener(evt, function (e) { e.preventDefault(); zone.classList.remove('dragover'); });
             });
-            zone.addEventListener('drop', function (e) {
-                addToQueue(e.dataTransfer.files);
-            });
+            zone.addEventListener('drop', function (e) { addToQueue(e.dataTransfer.files); });
             el.querySelector('#uploadPickBtn').addEventListener('click', function () { input.click(); });
             input.addEventListener('change', function () { addToQueue(this.files); this.value = ''; });
             startBtn.addEventListener('click', startUpload);
@@ -978,16 +778,10 @@
                 renderQueue();
             });
             el.querySelector('#uploadRefreshBtn').addEventListener('click', refreshList);
-
             renderQueue();
             refreshList();
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 流量 ----------------
-
     function loadTraffic() {
         const el = page('traffic');
         api('/admin/api/traffic').then(function (data) {
@@ -1005,13 +799,9 @@
             });
             html += '</div>';
             html += '<div class="admin-section-title">访问最多的路径</div><table class="admin-table"><thead><tr><th>路径</th><th>次数</th></tr></thead><tbody>';
-            t.top_paths.forEach(function (p) {
-                html += '<tr><td>' + esc(p.path) + '</td><td>' + p.count + '</td></tr>';
-            });
+            t.top_paths.forEach(function (p) { html += '<tr><td>' + esc(p.path) + '</td><td>' + p.count + '</td></tr>'; });
             html += '</tbody></table>';
             el.innerHTML = html;
-
-            // 柱状图生长动画：先以 4% 占位，下一帧过渡到目标高度
             requestAnimationFrame(function () {
                 requestAnimationFrame(function () {
                     el.querySelectorAll('.admin-bar[data-h]').forEach(function (bar, i) {
@@ -1019,13 +809,8 @@
                     });
                 });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 数据库 ----------------
-
     function loadDatabase() {
         const el = page('database');
         api('/admin/api/database/stats').then(function (data) {
@@ -1046,7 +831,6 @@
                 '<button class="admin-btn admin-btn-danger" id="delUserMsgBtn">删除该用户消息</button></div>' +
                 '<div class="admin-row"><button class="admin-btn admin-btn-danger" id="clearAllMsgBtn">清空全部消息</button></div>';
             el.innerHTML = html;
-
             function loadMessages() {
                 const user = el.querySelector('#msgUserFilter').value.trim();
                 const box = el.querySelector('#msgList');
@@ -1058,20 +842,14 @@
                     });
                     rows += '</tbody></table>';
                     box.innerHTML = rows || '<div class="admin-hint">暂无消息</div>';
-                }).catch(function (err) {
-                    box.innerHTML = '<div class="admin-error">' + esc(err.message) + '</div>';
-                });
+                }).catch(function (err) { box.innerHTML = '<div class="admin-error">' + esc(err.message) + '</div>'; });
             }
             el.querySelector('#msgRefreshBtn').addEventListener('click', loadMessages);
             loadMessages();
-
             el.querySelector('#delUserMsgBtn').addEventListener('click', function () {
                 const user = el.querySelector('#delUserMsgInput').value.trim();
                 if (!user) { toast('请输入用户名', true); return; }
-                adminConfirm('删除用户「' + user + '」的全部消息？\n此操作不可撤销。', {
-                    title: '删除用户消息',
-                    confirmText: '删除',
-                }).then(function (ok) {
+                adminConfirm('删除用户「' + user + '」的全部消息？\n此操作不可撤销。', { title: '删除用户消息', confirmText: '删除', }).then(function (ok) {
                     if (!ok) return;
                     api('/admin/api/database/delete-user', 'POST', { username: user })
                         .then(function (data) { toast('已删除 ' + data.deleted + ' 条消息'); loadDatabase(); })
@@ -1079,25 +857,16 @@
                 });
             });
             el.querySelector('#clearAllMsgBtn').addEventListener('click', function () {
-                adminConfirm('确定清空全部聊天记录吗？\n所有用户的消息都将被永久删除，此操作不可撤销！', {
-                    title: '清空聊天记录',
-                    confirmText: '全部清空',
-                }).then(function (ok) {
+                adminConfirm('确定清空全部聊天记录吗？\n所有用户的消息都将被永久删除，此操作不可撤销！', { title: '清空聊天记录', confirmText: '全部清空', }).then(function (ok) {
                     if (!ok) return;
                     api('/admin/api/database/clear', 'POST')
                         .then(function () { toast('聊天记录已清空'); loadDatabase(); })
                         .catch(function (err) { toast(err.message, true); });
                 });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 设置 ----------------
-
     const SETTINGS_FIELDS = ['site_title', 'server_ip', 'port', 'poll_interval', 'mute_default_seconds', 'base_path', 'admins'];
-
     function loadSettings() {
         const el = page('settings');
         api('/admin/api/settings').then(function (data) {
@@ -1112,7 +881,6 @@
             html += '<label class="admin-field"><span>管理员列表 (admins，逗号分隔)</span><input type="text" id="set_admins" class="admin-input" value="' + esc((s.admins || []).join(', ')) + '"></label>';
             html += '</div><div class="admin-row"><button class="admin-btn admin-btn-primary" id="saveSettingsBtn">保存设置</button></div>';
             el.innerHTML = html;
-
             el.querySelector('#saveSettingsBtn').addEventListener('click', function () {
                 const settings = {};
                 SETTINGS_FIELDS.forEach(function (key) {
@@ -1120,23 +888,14 @@
                     if (!input) return;
                     if (key === 'admins') {
                         settings[key] = input.value.split(/[,，]/).map(function (v) { return v.trim(); }).filter(Boolean);
-                    } else if (key === 'port' || key === 'poll_interval' || key === 'mute_default_seconds') {
-                        settings[key] = parseInt(input.value, 10);
-                    } else {
-                        settings[key] = input.value;
-                    }
+                    } else if (key === 'port' || key === 'poll_interval' || key === 'mute_default_seconds') { settings[key] = parseInt(input.value, 10); } else { settings[key] = input.value; }
                 });
                 api('/admin/api/settings', 'POST', { settings: settings })
                     .then(function () { toast('设置已保存（部分项需重启服务生效）'); loadSettings(); })
                     .catch(function (err) { toast(err.message, true); });
             });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 快捷工具 ----------------
-
     function loadTools() {
         const el = page('tools');
         api('/admin/api/tool-links').then(function (data) {
@@ -1146,12 +905,9 @@
                 '<span class="admin-toolbar-right"><button class="admin-btn" id="addToolLinkBtn">+ 添加链接</button> ' +
                 '<button class="admin-btn admin-btn-primary" id="saveToolLinksBtn">保存</button></span></div>';
             html += '<div id="toolLinksList" class="admin-tool-links">';
-            links.forEach(function (link) {
-                html += toolLinkRow(link);
-            });
+            links.forEach(function (link) { html += toolLinkRow(link); });
             html += '</div>';
             el.innerHTML = html;
-
             function toolLinkRow(link) {
                 const isPlugin = !!(link.plugin && link.key);
                 return '<div class="admin-tool-link-row' + (isPlugin ? ' is-plugin' : '') + '"' +
@@ -1165,7 +921,6 @@
                     (isPlugin ? '<span class="admin-tool-badge" title="由插件提供">' + esc(link.plugin) + '</span>' : '') +
                     '<button class="admin-btn admin-btn-sm admin-btn-danger tool-link-del">删除</button></div>';
             }
-
             function collect() {
                 return Array.prototype.map.call(el.querySelectorAll('.admin-tool-link-row'), function (row) {
                     const link = {
@@ -1176,26 +931,20 @@
                     };
                     const key = row.getAttribute('data-key');
                     const plugin = row.getAttribute('data-plugin');
-                    if (key && plugin) {
-                        link.key = key;
-                        link.plugin = plugin;
-                    }
+                    if (key && plugin) { link.key = key; link.plugin = plugin; }
                     return link;
                 }).filter(function (link) { return link.title && link.url; });
             }
-
             el.querySelector('#addToolLinkBtn').addEventListener('click', function () {
                 const list = el.querySelector('#toolLinksList');
                 list.insertAdjacentHTML('beforeend', toolLinkRow({}));
                 bindRow(list.lastElementChild);
             });
-
             el.querySelector('#saveToolLinksBtn').addEventListener('click', function () {
                 api('/admin/api/tool-links', 'POST', { links: collect(), removed: removedKeys })
                     .then(function () { toast('快捷工具链接已保存'); loadTools(); })
                     .catch(function (err) { toast(err.message, true); });
             });
-
             el.querySelectorAll('.tool-link-del').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                     const row = btn.closest('.admin-tool-link-row');
@@ -1205,13 +954,8 @@
                     row.remove();
                 });
             });
-
-            // SVG 图标选择器：弹出 sprite 中全部 #i-* 图标的网格
             el.querySelectorAll('.tool-icon-picker').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    const input = btn.closest('.admin-tool-link-row').querySelector('.admin-input-icon');
-                    openIconPicker(input);
-                });
+                btn.addEventListener('click', function () { const input = btn.closest('.admin-tool-link-row').querySelector('.admin-input-icon'); openIconPicker(input); });
             });
             function openIconPicker(input) {
                 let overlay = document.getElementById('toolIconPicker');
@@ -1220,9 +964,7 @@
                 overlay.id = 'toolIconPicker';
                 overlay.className = 'tool-icon-picker-overlay';
                 const icons = Array.prototype.map.call(
-                    document.querySelectorAll('svg use'), function (use) {
-                        return use.getAttribute('href') || '';
-                    }).filter(function (h) { return h && h.indexOf('#i-') === 0; });
+                    document.querySelectorAll('svg use'), function (use) { return use.getAttribute('href') || ''; }).filter(function (h) { return h && h.indexOf('#i-') === 0; });
                 const seen = [];
                 const uniq = icons.filter(function (h) { if (seen.indexOf(h) !== -1) return false; seen.push(h); return true; });
                 let grid = '';
@@ -1243,18 +985,9 @@
                     input.value = opt.getAttribute('data-href');
                     close();
                 });
-                overlay.querySelector('.tool-icon-picker-clear').addEventListener('click', function () {
-                    input.value = '';
-                    close();
-                });
-                document.addEventListener('keydown', function pickerEsc(e) {
-                    if (e.key !== 'Escape') return;
-                    close();
-                    document.removeEventListener('keydown', pickerEsc);
-                });
+                overlay.querySelector('.tool-icon-picker-clear').addEventListener('click', function () { input.value = ''; close(); });
+                document.addEventListener('keydown', function pickerEsc(e) { if (e.key !== 'Escape') return; close(); document.removeEventListener('keydown', pickerEsc); });
             }
-
-            // 拖拽排序（HTML5 drag/drop，把手拖动）
             const list = el.querySelector('#toolLinksList');
             let dragRow = null;
             list.addEventListener('dragstart', function (e) {
@@ -1263,39 +996,24 @@
                 e.dataTransfer.effectAllowed = 'move';
                 dragRow.classList.add('admin-tool-dragging');
             });
-            list.addEventListener('dragover', function (e) {
-                if (!dragRow) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-            });
+            list.addEventListener('dragover', function (e) { if (!dragRow) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; });
             list.addEventListener('drop', function (e) {
                 e.preventDefault();
                 if (!dragRow) return;
                 const target = e.target.closest('.admin-tool-link-row');
-                if (target && target !== dragRow) {
-                    list.insertBefore(dragRow, target.nextSibling);
-                }
+                if (target && target !== dragRow) { list.insertBefore(dragRow, target.nextSibling); }
                 dragRow.classList.remove('admin-tool-dragging');
                 dragRow = null;
             });
-            list.addEventListener('dragend', function () {
-                if (dragRow) dragRow.classList.remove('admin-tool-dragging');
-                dragRow = null;
-            });
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+            list.addEventListener('dragend', function () { if (dragRow) dragRow.classList.remove('admin-tool-dragging'); dragRow = null; });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 会话（群组与私信全局查看） ----------------
-
     function loadRooms() {
         const el = page('rooms');
         api('/admin/api/rooms').then(function (data) {
             const allRooms = data.rooms || [];
             let activeType = 'all';
             let keyword = '';
-
             let html =
                 '<div class="admin-cards">' +
                 '<div class="admin-card"><div class="admin-card-value">' + (data.group_count || 0) + '</div><div class="admin-card-label">群组总数</div></div>' +
@@ -1310,7 +1028,6 @@
                 '</div>' +
                 '<div id="adminRoomTableBox"></div>';
             el.innerHTML = html;
-
             function renderTable() {
                 const box = el.querySelector('#adminRoomTableBox');
                 const kw = keyword.toLowerCase();
@@ -1320,10 +1037,7 @@
                     const memStr = (r.members || []).join(',').toLowerCase();
                     return String(r.name || '').toLowerCase().indexOf(kw) !== -1 || memStr.indexOf(kw) !== -1;
                 });
-                if (!list.length) {
-                    box.innerHTML = '<div class="admin-hint">暂无匹配的群组或私信</div>';
-                    return;
-                }
+                if (!list.length) { box.innerHTML = '<div class="admin-hint">暂无匹配的群组或私信</div>'; return; }
                 let rows = '<table class="admin-table"><thead><tr><th>类型</th><th>名称</th><th>成员</th><th>消息数</th><th>最新消息</th><th>操作</th></tr></thead><tbody>';
                 list.forEach(function (r) {
                     const typeLabel = r.type === 'dm' ? '私信' : '群组';
@@ -1349,17 +1063,13 @@
                 });
                 rows += '</tbody></table>';
                 box.innerHTML = rows;
-
                 box.querySelectorAll('[data-open-room]').forEach(function (btn) {
                     btn.addEventListener('click', function () {
                         const rid = btn.getAttribute('data-open-room');
                         if (window.__chat && typeof window.__chat.switchRoom === 'function') {
                             window.__chat.switchRoom(rid);
                             const adminWin = btn.closest('.draggable-window');
-                            if (adminWin) {
-                                const closeBtn = adminWin.querySelector('.window-close');
-                                if (closeBtn) closeBtn.click();
-                            }
+                            if (adminWin) { const closeBtn = adminWin.querySelector('.window-close'); if (closeBtn) closeBtn.click(); }
                         }
                     });
                 });
@@ -1367,44 +1077,27 @@
                     btn.addEventListener('click', function () {
                         const rid = btn.getAttribute('data-dissolve-room');
                         const rname = btn.getAttribute('data-room-name');
-                        adminConfirm('确认解散群组「' + rname + '」？此操作不可恢复。', {
-                            title: '解散群组',
-                            confirmText: '解散',
-                        }).then(function (ok) {
+                        adminConfirm('确认解散群组「' + rname + '」？此操作不可恢复。', { title: '解散群组', confirmText: '解散', }).then(function (ok) {
                             if (!ok) return;
                             api('/admin/api/rooms/' + encodeURIComponent(rid) + '/dissolve', 'POST', {})
                                 .then(function () {
                                     toast('已解散群组');
                                     loadRooms();
-                                    if (window.__chat && typeof window.__chat.fetchRooms === 'function') {
-                                        window.__chat.fetchRooms();
-                                    }
+                                    if (window.__chat && typeof window.__chat.fetchRooms === 'function') { window.__chat.fetchRooms(); }
                                 })
                                 .catch(function (err) { toast(err.message, true); });
                         });
                     });
                 });
             }
-
             el.querySelectorAll('[data-rtype]').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    activeType = btn.getAttribute('data-rtype') || 'all';
-                    renderTable();
-                });
+                btn.addEventListener('click', function () { activeType = btn.getAttribute('data-rtype') || 'all'; renderTable(); });
             });
-            el.querySelector('#adminRoomSearch').addEventListener('input', function (e) {
-                keyword = e.target.value.trim();
-                renderTable();
-            });
+            el.querySelector('#adminRoomSearch').addEventListener('input', function (e) { keyword = e.target.value.trim(); renderTable(); });
             el.querySelector('#adminRoomRefreshBtn').addEventListener('click', loadRooms);
             renderTable();
-        }).catch(function (err) {
-            el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>';
-        });
+        }).catch(function (err) { el.innerHTML = '<div class="admin-error">加载失败：' + esc(err.message) + '</div>'; });
     }
-
-    // ---------------- 加载器表 ----------------
-
     const loaders = {
         users: loadUsers,
         groups: loadGroups,
@@ -1416,42 +1109,25 @@
         settings: loadSettings,
         tools: loadTools,
     };
-
     function init() {
         const root = document.querySelector('.admin-panel-root');
         if (!root || root.getAttribute('data-inited')) return;
         root.setAttribute('data-inited', '1');
-        // 无 admin.uploads 权限时隐藏上传入口（后端仍会校验，双保险）
         if (Array.isArray(cfg.permissions) && cfg.permissions.indexOf('admin.uploads') === -1 &&
             cfg.permissions.indexOf('*') === -1) {
-            document.querySelectorAll('.admin-menu-btn[data-tab="uploads"]').forEach(function (btn) {
-                btn.style.display = 'none';
-                btn.disabled = true;
-            });
+            document.querySelectorAll('.admin-menu-btn[data-tab="uploads"]').forEach(function (btn) { btn.style.display = 'none'; btn.disabled = true; });
         }
-        // 一级菜单 → 二级分区
         root.querySelectorAll('.admin-menu-btn').forEach(function (btn) {
             btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-tab')); });
         });
-        // 二级返回 → 一级菜单
         const backBtn = document.getElementById('adminBackBtn');
         if (backBtn) backBtn.addEventListener('click', showMenu);
-        // 打开面板停留在一级菜单页，由用户选择分区进入（二级跳转）
     }
-
     window.ChatterAdmin = {
         init: init,
         switchTab: switchTab,
         showMenu: showMenu,
-        refresh: function () {
-            if (currentSection) switchTab(currentSection);
-        },
+        refresh: function () { if (currentSection) switchTab(currentSection); },
     };
-
-    // 独立页（admin.html）自动初始化
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); } else { init(); }
 })();
